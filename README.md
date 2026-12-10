@@ -1,8 +1,8 @@
 # FleetToll Engine
 
-FleetToll Engine is a Go backend portfolio project for reliable fleet telemetry processing. It accepts vehicle GPS points, validates them, buffers them through Kafka, calculates per-vehicle distance, and exposes an aggregated invoice view.
+FleetToll Engine is a Go portfolio project for tenant-scoped fleet telemetry and prototype toll assessment. It validates GPS points, buffers them through Kafka, calculates trip distance, and uses PostGIS to assess zone charges from event-time tariffs.
 
-I am developing FleetToll to explore a practical logistics and fleet-finance problem: operators need a consistent, auditable way to turn noisy vehicle telemetry into distance and eventually toll charges. Duplicate events, service restarts, and network failures can otherwise lose or overstate business records. The current system demonstrates a durable replay-safe distance slice; it is not yet a production tolling or billing platform.
+I am developing FleetToll to explore a practical logistics and fleet-finance problem: operators need a consistent, auditable way to turn noisy vehicle telemetry into distance and toll assessments. Duplicate events, service restarts, and network failures can otherwise lose or overstate business records. PostgreSQL and Kafka provide replay-safe event handling; tolling rules remain a prototype rather than a production billing platform.
 
 ## Current status
 
@@ -17,11 +17,12 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 | Tenant distance event history | Implemented | Tenant-authenticated, bounded recent-event query backed by PostgreSQL or memory store |
 | Fleet registry | Implemented, metadata only | Tenant-scoped vehicle list/create/delete in PostgreSQL and dashboard; does not provision device credentials or change OBU allowlists |
 | Internal aggregation RPC | Implemented | Versioned Protocol Buffers contract and gRPC client/server; the Kafka calculator uses gRPC, while HTTP remains for the current demo API |
-| Toll zones and pricing | Planned | PostGIS geometry, tariff versioning and toll assessment are not implemented |
+| Toll zones and pricing | Implemented prototype | Tenant-scoped PostGIS polygons, event-time tariffs, entry/crossing assessment and dashboard configuration/history; requires PostGIS-enabled PostgreSQL |
 | Identity and tenant authorization | Implemented prototype | Device and tenant bearer credentials; tenant-scoped calculator state, distance ledger, invoice lookup, Kafka key and internal service RPC; provisioning and production identity remain manual |
 | Kafka retry and dead-letter recovery | Implemented; real-broker verification pending | Bounded aggregation retries, DLQ quarantine, signed source provenance, preview-first inspection and controlled replay to a separate topic; Kafka integration is pending |
-| Toll pricing, financial invoices, reconciliation | Planned | No PostGIS toll-zone engine, immutable money ledger, or external statement matching yet |
-| Client-facing demo dashboard | Implemented for current backend | Embedded responsive UI manages tenant fleet metadata, publishes authenticated telemetry, and reads tenant invoice totals, recent events and PostgreSQL trip history; toll zones, pricing and financial billing are not implemented |
+| Toll assessment | Implemented prototype | Integer-minor-unit charge snapshots with replay protection; GPS segment matching can misclassify road usage and is not financial billing |
+| Financial invoices and reconciliation | Planned | Immutable invoices, corrections, payment collection and external statement matching are not implemented |
+| Client-facing demo dashboard | Implemented for current backend | Embedded responsive UI manages tenant fleet metadata, publishes authenticated telemetry, and reads invoice totals, events, trips, toll zones, tariffs and assessment history; end-to-end telemetry requires Kafka, receiver and calculator |
 | Tracing, metrics and dashboards | Planned | Not implemented |
 | Large-scale workload | Partial | Historical API probes exist; current DLQ/tenant-auth broker behavior and 1,000-device workload are not verified |
 
@@ -61,7 +62,7 @@ This is at-least-once delivery with idempotent database effects. Kafka, PostgreS
 
 The business direction is a multi-tenant fleet tolling and revenue-assurance platform. The first engineering slice is intentionally smaller: establish a reliable telemetry-to-distance path before adding financial rules. The current invoice endpoint is a prototype total (`10 × distance`) and uses floating point; it is not a real tariff, currency calculation or immutable financial invoice.
 
-The internal Kafka-to-aggregator call uses gRPC with a versioned Protocol Buffers contract, generated Go client/server code, explicit RPC status codes and a shared service bearer token. HTTP `/aggregate` is service-token protected; `/invoice` requires a tenant operator credential. WebSocket devices use scoped bearer tokens. Tenant IDs are resolved from credentials at ingestion and every database key/query includes tenant scope. This remains a local portfolio prototype: credentials are configured as environment JSON, there is no automated provisioning/rotation, and gRPC uses plaintext transport for loopback only. gRPC adds code generation and schema compatibility responsibilities; it is not assumed to be faster for this workload. Kafka buffers telemetry and allows replay across service failures. PostgreSQL is the system of record for trip baselines, processed-event identity and aggregate distance when durable mode is enabled. PostGIS is deferred until toll-zone geometry and spatial queries exist.
+The internal Kafka-to-aggregator call uses gRPC with a versioned Protocol Buffers contract, generated Go client/server code, explicit RPC status codes and a shared service bearer token. HTTP `/aggregate` is service-token protected; tenant APIs require an operator credential. WebSocket devices use scoped bearer tokens. Tenant IDs are resolved from credentials at ingestion and every database key/query includes tenant scope. This remains a local portfolio prototype: credentials are configured as environment JSON, there is no automated provisioning/rotation, and gRPC uses plaintext transport for loopback only. gRPC adds code generation and schema compatibility responsibilities; it is not assumed to be faster for this workload. Kafka buffers telemetry and allows replay across service failures. PostgreSQL is the system of record for trip baselines, processed-event identity, distance events and toll assessments. PostGIS performs tenant-scoped zone matching.
 
 ## Repository layout
 
@@ -225,7 +226,9 @@ These checks verify the feature in a local development environment; they are not
 - PostgreSQL integration tests — passed against isolated temporary database `fleettoll_verify`; includes tenant-scoped event ordering, trip idle-gap split, replay, late-point rejection, trip-history query, fleet CRUD, duplicate rejection and tenant isolation.
 - Dashboard asset/CSP, proxy forwarding, authenticated receiver ingestion, event-history, trip-history and tenant fleet CRUD tests — passed.
 - Tagged Kafka tests compile, including signed redrive identity restoration, but have not run against a broker because Docker is unavailable and no Kafka broker is listening.
-- No performance or load test was run for these changes. The dashboard exposes fleet metadata, telemetry, distance, trips and prototype totals; toll zones, priced toll assessment, financial billing and reconciliation remain incomplete. Fleet registration does not provision device credentials or change OBU allowlists.
+- Current toll checkpoint: `go test ./...`, `go test -race ./...`, `go vet ./...`, fresh-database tagged PostgreSQL/PostGIS integration (`fleettoll_postgis_verify2`), JavaScript syntax validation and `git diff --check` passed. Race linking emitted non-fatal macOS `LC_DYSYMTAB` warnings.
+- HTTP smoke: PostgreSQL-mode dashboard served HTML; missing credentials received 401; zone create/list returned 201/200; tariff scheduling returned 201; assessment history returned 200.
+- No performance or real-broker end-to-end telemetry test was run for the toll feature. Full incoming telemetry needs Kafka, receiver and calculator. Financial billing and reconciliation remain incomplete. Fleet registration does not provision device credentials or change OBU allowlists.
 
 ### Local concurrent API probe
 
@@ -241,7 +244,7 @@ On 2026-11-15, the final PostgreSQL-backed local run accepted 1,000/1,000 reques
 
 ## Engineering decisions and learning
 
-The [documentation index](docs/README.md) links the current design, security reviews and learning path. The current design, security limits and trade-offs are documented in [`docs/architecture/HLD.md`](docs/architecture/HLD.md), [`docs/architecture/LLD.md`](docs/architecture/LLD.md), and the ADRs. The inbox/transaction walkthrough is in [`docs/learning/features/07-postgres-replay-safety.md`](docs/learning/features/07-postgres-replay-safety.md). The protobuf/gRPC contract and exercises are in [Feature 08](docs/learning/features/08-protobuf-grpc-aggregator.md); tenant authorization and composite-key decisions are in [Feature 09](docs/learning/features/09-tenant-isolation.md); Kafka dead-letter recovery is in [Feature 10](docs/learning/features/10-kafka-dlq-redrive.md); event-time trip lifecycle is in [Feature 12](docs/learning/features/12-postgres-trip-lifecycle.md); fleet registry CRUD is in [Feature 13](docs/learning/features/13-tenant-fleet-registry.md). Test evidence and open findings live under [`docs/security/`](docs/security/) and [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md).
+The [documentation index](docs/README.md) links the current design, security reviews and learning path. The current design, security limits and trade-offs are documented in [`docs/architecture/HLD.md`](docs/architecture/HLD.md), [`docs/architecture/LLD.md`](docs/architecture/LLD.md), and the ADRs. The inbox/transaction walkthrough is in [`docs/learning/features/07-postgres-replay-safety.md`](docs/learning/features/07-postgres-replay-safety.md). The protobuf/gRPC contract and exercises are in [Feature 08](docs/learning/features/08-protobuf-grpc-aggregator.md); tenant authorization and composite-key decisions are in [Feature 09](docs/learning/features/09-tenant-isolation.md); Kafka dead-letter recovery is in [Feature 10](docs/learning/features/10-kafka-dlq-redrive.md); event-time trip lifecycle is in [Feature 12](docs/learning/features/12-postgres-trip-lifecycle.md); fleet registry CRUD is in [Feature 13](docs/learning/features/13-tenant-fleet-registry.md); PostGIS tariff assessment is in [Feature 14](docs/learning/features/14-postgis-toll-assessment.md). Test evidence and open findings live under [`docs/security/`](docs/security/) and [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md).
 
 Key concepts to be ready to explain:
 
@@ -256,14 +259,14 @@ Key concepts to be ready to explain:
 1. Replace prototype shared bearer secrets with managed tenant/device identity, rotation, TLS/mTLS and auditable onboarding; connect fleet registration to device provisioning and ownership lifecycle.
 2. Verify signed DLQ inspection/redrive against a real broker; replace local operator assertions and file audit with authenticated durable recovery controls and outcome reconciliation.
 3. Add fleet/vehicle administration and an explicit repair/reordering policy for late events.
-4. Add PostGIS toll zones, geofence boundary semantics, effective-dated pricing, route quotes and toll assessment.
+4. Harden PostGIS assessment with GPS confidence rules, route context, audited tariff publication and operational correction workflows.
 5. Replace prototype floating-point amounts with an integer-minor-unit ledger, immutable invoices and adjustment/reversal semantics; add external statement reconciliation.
 6. Add managed identity/credential lifecycle, TLS/mTLS, rate limits, Kafka ACLs and audited administrative operations.
 7. Add OpenTelemetry traces, bounded-cardinality metrics, structured logs, dashboards, SLOs and alerts.
 8. Add CI, end-to-end failure injection, 1,000 API-user and 1,000-device profiles, combined load, and recovery/soak tests.
 9. Expand the embedded client UI as backend capabilities land; current UI covers authenticated telemetry, prototype distance invoice totals and recent distance events.
 
-The roadmap is a plan, not a completion claim. Fleet metadata administration, a client-facing dashboard and durable trip lifecycle are integrated, but the backend is not complete: device credential lifecycle, toll zones, toll assessment, pricing, financial billing and reconciliation remain. Each item needs implementation evidence, real integration checks and a security review before its status changes.
+The roadmap is a plan, not a completion claim. Fleet metadata administration, a client-facing dashboard, durable trip lifecycle and prototype spatial toll assessment are integrated. Device credential lifecycle, financial billing and reconciliation remain. Each item needs implementation evidence, real integration checks and a security review before its status changes.
 
 ### Tenant isolation increment (2026-11-17)
 

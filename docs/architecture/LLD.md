@@ -1,12 +1,12 @@
 # FleetToll Engine low-level design
 
-**Status:** documents the current Go implementation as of 2026-12-10, including prototype bearer authentication, tenant-scoped PostgreSQL persistence, event-time trip lifecycle, fleet metadata CRUD, bounded Kafka retries, signed DLQ inspection/redrive, and an embedded dashboard.
+**Status:** documents the current Go implementation as of 2026-12-10, including prototype bearer authentication, tenant-scoped PostgreSQL persistence, event-time trip lifecycle, fleet metadata CRUD, PostGIS toll assessment, bounded Kafka retries, signed DLQ inspection/redrive, and an embedded dashboard.
 
 ## Package map
 
 | Package/path | Important types | Role |
 |---|---|---|
-| `types` | `OBUData`, `Distance`, `Invoice`, `FleetVehicle` | JSON contracts shared by current services |
+| `types` | `OBUData`, `Distance`, `Invoice`, `FleetVehicle`, `TollZone`, `TollAssessment` | JSON and domain contracts shared by current services |
 | `data_receiver` | `DataReceiver`, `DataProducer`, `KafkaProducer` | Decode and validate WebSocket frames; publish telemetry |
 | `distance_calculator` | `CalculatorServicer`, `CalculatorService`, `PostgresCalculator`, `kafkaConsumer`, `kafkaMessageReader` | Calculate distance, persist trip baseline and inbox when configured, poll/commit Kafka |
 | `distance_calculator/client` | `GRPCClient` | Send tenant-qualified distance through authenticated protobuf/gRPC |
@@ -22,11 +22,13 @@ Telemetry event:
 {"obuID":12345,"lat":23.7806,"long":90.4074}
 ```
 
-Internal distance event carries `tenantID`, `eventID`, `value`, `obuID` and `unix`; gRPC is the calculator path. `/aggregate` accepts the same strict JSON shape behind the shared service bearer token. Telemetry frames omit tenant identity: the receiver sets it from the device credential.
+Internal distance event carries `tenantID`, `eventID`, `value`, `obuID`, `unix`, latitude and longitude; gRPC is the calculator path. `/aggregate` accepts the same strict JSON shape behind the shared service bearer token. Telemetry frames omit tenant identity: the receiver sets it from the device credential.
 
 Invoice query: `GET /invoice?obu=12345` returns `obuID`, `totalDistance`, and `totalAmount`. Distance events include Kafka identity for replay safety. Tenant IDs are assigned from configured bearer credentials; a managed device identity service and telemetry schema version are still absent. Invoices lack currency and financial-ledger semantics. These are prototype contracts, not finalized public APIs.
 
 Fleet registry: `GET /vehicles?limit=100`, `POST /vehicles` with `obuID`, `displayName`, `vehicleType`, and `DELETE /vehicles?obu=12345`. The tenant ID is taken from the authenticated operator principal. Migration 004 uses `(tenant_id, obu_id)` as the primary key. Registration does not provision a device credential or mutate the static device OBU allowlist.
+
+Toll administration: `GET/POST /toll-zones`, `POST /toll-tariffs`, and `GET /toll-assessments?obu=<id>&limit=<1..100>`. Zones accept valid GeoJSON Polygon/MultiPolygon geometry. Tariffs have nonoverlapping effective intervals by tenant, zone and vehicle class. The exact class overrides `*`. Assessment amounts and currency are snapshotted in integer minor units; this is not an invoice or payment ledger.
 
 ## Receiver implementation
 
@@ -50,7 +52,7 @@ This serial order is intentional for the current small consumer: later records a
 
 ## Internal protobuf/gRPC boundary
 
-`api/fleettoll/v1/aggregator.proto` defines `AggregatorService.AggregateDistance` and `GetInvoice`. The Kafka consumer sends `tenant_id`, `event_id`, `obu_id` (`int64`, matching PostgreSQL `BIGINT` capacity), `distance_km` and `event_unix_nano`; the gRPC adapter checks that the OBU ID fits the current Go `int` and maps fields into the existing `types.Distance`. It delegates to the same `Aggregator` interface used by HTTP and does not duplicate business or persistence logic.
+`api/fleettoll/v1/aggregator.proto` defines `AggregatorService.AggregateDistance` and `GetInvoice`. The Kafka consumer sends `tenant_id`, `event_id`, `obu_id` (`int64`, matching PostgreSQL `BIGINT` capacity), `distance_km`, `event_unix_nano`, latitude and longitude; the gRPC adapter checks that the OBU ID and coordinates are valid and maps fields into `types.Distance`. It delegates to the same `Aggregator` interface used by HTTP and does not duplicate business or persistence logic.
 
 The adapter rejects invalid identifiers, non-positive OBU IDs, negative/non-finite distance and non-positive timestamps with `InvalidArgument`. Event identity conflicts map to `AlreadyExists`, absent invoice to `NotFound`, and storage failures to sanitized `Internal`. The gRPC server caps inbound message size at 1 MiB and requires a shared service bearer token. It binds to `127.0.0.1:3001` by default, while `-grpc-listenaddr` can override the address. Transport is still plaintext; keep it on loopback until TLS/mTLS is implemented.
 
@@ -90,7 +92,8 @@ The two services share this schema in the local demo. Migration 002 adds a tenan
 - `tenants` and tenant-scoped `fleets`/`vehicles`, with unique constraints matching business identity.
 - Durable `telemetry_events`/inbox identity so replay can be detected.
 - Fleet/vehicle ownership relationships and explicit operator repair for late telemetry.
-- Toll-zone geometry in PostGIS, with SRID and polygon validity rules, only when geofence behavior is implemented.
 - Immutable ledger/invoice rows using integer minor units and currency, with reversal/adjustment semantics.
 
-These are design requirements for future ADRs and migrations; they are not current tables or guarantees.
+Migration 005 adds PostGIS zones, effective-dated tariffs, processed toll-event identity and immutable assessment snapshots. Migration 006 stores per-tenant/OBU/zone inside state so a vehicle is charged once per entry. Migration 007 indexes event-time ordering; migration 008 records processing sequence for deterministic segment reconstruction when timestamps tie. `PostgresStore.Insert` atomically writes aggregate distance, toll-event identity, state transitions and assessments under a tenant/OBU advisory lock. Replays return without applying a second state transition or charge. A late event rolls the transaction back.
+
+Financial invoice rows, reversals/adjustments, retention, partitioning and payment reconciliation remain future requirements. Toll assessments are a prototype estimate from sampled GPS points and do not prove road usage.

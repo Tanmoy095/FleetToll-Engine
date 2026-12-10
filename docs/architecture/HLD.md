@@ -1,10 +1,10 @@
 # FleetToll Engine high-level design
 
-**Status:** backend and demo-client checkpoint as of 2026-12-10. PostgreSQL inbox, trip lifecycle, tenant fleet metadata registry and distance-ledger components are implemented when `DATABASE_URL` is set. The embedded dashboard exercises fleet metadata CRUD, authenticated telemetry ingestion, tenant invoice totals, recent distance events and trips. Device credential provisioning, toll assessment, financial billing, reconciliation and full production observability remain unimplemented.
+**Status:** backend and demo-client checkpoint as of 2026-12-10. PostgreSQL inbox, trip lifecycle, tenant fleet metadata registry, distance ledger, PostGIS toll zones, event-time tariffs and entry/crossing assessments are implemented when `DATABASE_URL` points to PostGIS-enabled PostgreSQL. The embedded dashboard exposes fleet metadata, toll-zone configuration, tariff scheduling, authenticated telemetry, distance totals, trips and toll assessments. Device credential provisioning, immutable financial billing, reconciliation and full production observability remain unimplemented.
 
 ## Business purpose
 
-FleetToll is being developed toward a multi-tenant fleet tolling and revenue-assurance platform. Its current backend slice accepts GPS events, computes distance per OBU, and exposes a prototype invoice total. PostgreSQL mode stores a replay-safe inbox and distance ledger; this is not a durable financial billing product.
+FleetToll is being developed toward a multi-tenant fleet tolling and revenue-assurance platform. Its current backend accepts GPS events, computes distance per OBU, maintains trips, and assesses a tariff when a vehicle enters or crosses a configured polygon. PostgreSQL mode stores replay-safe distance and toll records; prototype distance totals are not a durable financial billing product.
 
 ## System context
 
@@ -16,8 +16,8 @@ flowchart LR
   Receiver -->|tenant:OBU keyed telemetry| Kafka[(Kafka)]
   Kafka -->|consumer group| Calculator[Distance calculator]
   Calculator -->|inbox + trip state transaction| DB[(PostgreSQL)]
-  Calculator -->|gRPC distance + event ID| Aggregator[Aggregator]
-  Aggregator -->|unique distance ledger + trip queries| DB
+  Calculator -->|gRPC distance + event ID + GPS point| Aggregator[Aggregator]
+  Aggregator -->|distance ledger + PostGIS zone/tariff/assessment| DB
   Aggregator -->|embedded static dashboard| Client
   Calculator -->|confirmed quarantine| DLQ[(Kafka DLQ)]
   Operator[DLQ CLI] -->|preview / signed replay| Redrive[(Kafka redrive topic)]
@@ -31,12 +31,12 @@ flowchart LR
 | `data_receiver` | Validate an incoming GPS point and publish it | WebSocket/HTTP ingestion and Kafka producer | WebSocket/HTTP in; Kafka out |
 | Kafka | Buffer and distribute telemetry records | Topic partitions and consumer offsets | Keyed event stream |
 | `distance_calculator` | Calculate incremental great-circle distance, enforce trip event-time policy, and return saved result on replay | PostgreSQL `processed_telemetry`, `trip_state` and `trips` when configured; otherwise distance-only memory state | Kafka in; gRPC out |
-| `aggregator` | Validate/idempotently store distance events and serve prototype invoice totals | PostgreSQL `aggregated_distance_events` when configured; otherwise memory | gRPC internal service; HTTP demo/query API |
+| `aggregator` | Validate/idempotently store distance events, assess toll-zone entry/crossing, and serve tenant queries | PostgreSQL distance/toll ledger, zone geometry, tariff history, and crossing state when configured; otherwise memory distance mode | gRPC internal service; HTTP demo/query API |
 | `obu` | Generate sample device traffic | Simulator process | Authenticated WebSocket client; random points are valid-range demo input, not a realistic route |
 
-Tenant isolation and prototype bearer-token authentication are implemented in the telemetry, invoice and internal aggregation paths. A managed identity/auth service, credential rotation, TLS/mTLS, toll zones, a financial invoice ledger, reconciliation and tracing/metrics are not implemented. PostgreSQL stores telemetry inbox/baseline, trip lifecycle rows and aggregate distance events.
+Tenant isolation and prototype bearer-token authentication are implemented in the telemetry, invoice, toll-zone and internal aggregation paths. A managed identity/auth service, credential rotation, TLS/mTLS, immutable financial billing, reconciliation and tracing/metrics are not implemented. PostgreSQL stores telemetry inbox/baseline, trip lifecycle, fleet metadata, distance events, PostGIS zones, effective tariffs, event identities, vehicle-zone state and toll assessments.
 
-The dashboard is embedded in the aggregator binary and served on the aggregator HTTP origin. Its narrow `/api/telemetry` reverse proxy forwards to the configured receiver `/telemetry` handler; the receiver validates the device bearer token and derives tenant identity. Invoice totals, recent events, trip history and fleet registry CRUD use tenant-authenticated API routes. Fleet registration is descriptive metadata only and does not provision credentials or change device OBU allowlists. Browser tokens stay in page memory and are not persisted. The displayed amount is the existing prototype `10 × distance` estimate, not a priced toll or financial invoice.
+The dashboard is embedded in the aggregator binary and served on the aggregator HTTP origin. Its narrow `/api/telemetry` reverse proxy forwards to the configured receiver `/telemetry` handler; the receiver validates the device bearer token and derives tenant identity. Invoice totals, recent events, trip history, fleet registry, toll zones, tariffs and toll-assessment history use tenant-authenticated API routes. Fleet registration is descriptive metadata only and does not provision credentials or change device OBU allowlists. Browser tokens stay in page memory and are not persisted. The displayed distance amount remains the prototype `10 × distance` estimate; toll assessments are separate integer-minor-unit records and are not yet invoices.
 
 ## Event workflow
 
@@ -53,8 +53,9 @@ sequenceDiagram
   K->>C: Deliver record from one partition
   C->>C: Build topic:partition:offset event ID
   C->>DB: Transactionally read tenant inbox, lock tenant/OBU state, apply event-time trip rule, save distance + trip + next point
-  C->>A: AggregateDistance RPC (protobuf), up to 3 attempts
-  A->>DB: Insert unique tenant/event ledger row
+  C->>A: AggregateDistance RPC (protobuf, includes latitude/longitude), up to 3 attempts
+  A->>DB: Transactionally insert unique distance event + toll-event identity
+  A->>DB: PostGIS boundary/segment match, event-time tariff selection, update per-zone crossing state and insert assessment
   A-->>C: gRPC success or typed status
   alt aggregation succeeds
     C->>K: Synchronously commit source offset
@@ -78,7 +79,7 @@ Aggregation gets at most three attempts with short bounded delays. After decode,
 - Kafka offset commit, PostgreSQL processing and gRPC aggregation do not share one transaction. This is at-least-once delivery with idempotent database effects, not exactly-once processing or financial billing.
 - If `DATABASE_URL` is unset, both services use volatile in-memory stores and restart-safe behavior does not apply.
 
-The internal RPC uses the versioned source contract at `api/fleettoll/v1/aggregator.proto`, generated Go bindings and a service bearer token. The transport remains plaintext and should bind only to loopback. The receiver authenticates device bearer credentials, checks OBU allowlists and assigns tenant identity server-side. Invoice HTTP reads authenticate tenant credentials; aggregate HTTP and internal gRPC require the service token. Database primary keys, queries and invoice totals include tenant scope. Tenant 1 is seeded for migration compatibility; other tenant rows are manually provisioned. PostGIS is planned for toll-zone geometry, but no spatial schema exists yet.
+The internal RPC uses the versioned source contract at `api/fleettoll/v1/aggregator.proto`, generated Go bindings and a service bearer token. The transport remains plaintext and should bind only to loopback. The receiver authenticates device bearer credentials, checks OBU allowlists and assigns tenant identity server-side. Invoice HTTP reads authenticate tenant credentials; aggregate HTTP and internal gRPC require the service token. Database primary keys, queries and invoice totals include tenant scope. Tenant 1 is seeded for migration compatibility; other tenant rows are manually provisioned. PostGIS stores validated tenant-owned zones; event-time tariff selection and replay-safe entry/crossing assessments run in the aggregate transaction.
 
 ## Scaling and operations
 
@@ -101,7 +102,7 @@ These are open findings in `docs/security/`; no external penetration test is cla
 
 1. Managed device and operator identity, secret rotation, TLS/mTLS, audit events, rate limits and removal of tenant-1 compatibility fallbacks.
 2. Harden operator recovery with durable central audit, authorization, deduplication, replay outcome tracking and real-broker evidence.
-3. PostGIS toll polygons, tariff versions, toll assessment, integer-minor-unit ledger and immutable invoices.
+3. Device credential provisioning, credential rotation, production TLS/mTLS, immutable financial invoices and reconciliation.
 4. Reconciliation workflows, OpenTelemetry, Prometheus/Grafana, SLOs, end-to-end tests, and measured load.
 
 Each step depends on real integration and security evidence; the diagram above remains the source of truth until those components exist.

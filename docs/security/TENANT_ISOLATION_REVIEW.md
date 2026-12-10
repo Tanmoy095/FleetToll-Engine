@@ -1,7 +1,7 @@
 # Tenant isolation and authentication review
 
-**Date:** 2026-12-10 (fleet-registry addendum)
-**Scope:** tenant-aware telemetry ingestion, Kafka identity, calculator persistence, aggregator HTTP/gRPC boundaries, invoice reads and tenant fleet CRUD. This is an engineering review, not an external penetration test.
+**Date:** 2026-12-10 (fleet-registry and PostGIS toll addendum)
+**Scope:** tenant-aware telemetry ingestion, Kafka identity, calculator persistence, aggregator HTTP/gRPC boundaries, invoice reads, fleet CRUD, and toll-zone/tariff/assessment APIs. This is an engineering review, not an external penetration test.
 
 ## Controls reviewed
 
@@ -11,6 +11,7 @@
 - Postgres access paths, composite keys and the Kafka key include tenant identity. Startup validates configured tenant IDs in PostgreSQL.
 - Regression tests prove same OBU and event ID can coexist in two tenants and invoice totals remain isolated; missing/wrong/device-role invoice credentials are rejected.
 - Fleet `GET`/`POST`/`DELETE` derives tenant scope from the authenticated principal; PostgreSQL filters by tenant and uses `(tenant_id, obu_id)` as the registry primary key. Regression checks cover cross-tenant visibility, duplicate IDs and device-role denial.
+- Toll zone and tariff APIs derive tenant scope from the operator credential. Zone reads and spatial assessment query by tenant; PostGIS validates stored geometries. Toll event identity, inside-state and assessment uniqueness are tenant-scoped, and a tenant/OBU transaction lock serializes events. Integration coverage checks cross-tenant isolation, boundary/crossing behavior and replay idempotency.
 
 ## Findings and residual risks
 
@@ -23,7 +24,8 @@
 | TEN-05 | Medium | Open | No explicit rate limit or maximum WebSocket session duration is added in this increment; credential brute force and resource exhaustion require deployment controls. |
 | TEN-06 | Low | Open | Credentials are hashed in memory but raw tokens remain in process environment/config memory and are not individually revocable without restart. |
 | TEN-07 | Medium | Open | Fleet registry permits hard deletion with no audit record or operator sub-role; metadata management is not connected to device credential provisioning. Add auditable lifecycle and authorization before operational use. |
+| TEN-08 | Medium | Open | Toll assessment trusts GPS samples and configured polygons; it cannot prove that the vehicle used the tolled road. Spoofed/noisy coordinates or sparse samples can create false or missed charges. Add confidence checks, map/road context and an audited correction workflow before financial use. |
 
 ## Verification status
 
-Fleet registry addendum verified 2026-12-10: full `go test ./...`, `go test -race ./...`, `go vet ./...`, tagged PostgreSQL integration against isolated `fleettoll_verify`, and tagged Kafka suite checks passed. PostgreSQL coverage includes migration-backed fleet create/list/delete, duplicates and tenant filtering. No real-broker redrive drill or performance test was run for this addendum. Earlier verification notes below apply to their stated revision. This remains an adversarial self-review, not an independent or external audit.
+Current toll addendum verified 2026-12-10: `go test ./...`, `go test -race ./...`, `go vet ./...`, and full tagged aggregator PostgreSQL/PostGIS integration passed against a fresh isolated database. HTTP smoke verified dashboard delivery, auth rejection and tenant toll zone/tariff/assessment routes. No real-broker redrive drill, Kafka-backed end-to-end telemetry run or performance test was run for this addendum. Earlier verification notes below apply to their stated revision. This remains an adversarial self-review, not an independent or external audit.

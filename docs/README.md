@@ -25,9 +25,11 @@ This index describes what each documentation area covers. Current implementation
 - [Embedded client dashboard and API boundary](architecture/decisions/ADR-026-client-dashboard-api-boundary.md)
 - [PostgreSQL event-time trip lifecycle](architecture/decisions/ADR-027-postgres-trip-lifecycle.md)
 - [Tenant-scoped fleet registry](architecture/decisions/ADR-028-tenant-fleet-registry.md)
+- [PostGIS toll assessment and event-time tariffs](architecture/decisions/ADR-029-postgis-toll-assessment.md)
 - [Data receiver setup and telemetry contract](../data_receiver/Readme.md)
 
 Current fleet registry behavior, tradeoffs and verification: [Feature 13](learning/features/13-tenant-fleet-registry.md).
+Current geofence/tariff behavior and verification: [Feature 14](learning/features/14-postgis-toll-assessment.md).
 
 ## Learning and assignments
 
@@ -46,7 +48,7 @@ Current fleet registry behavior, tradeoffs and verification: [Feature 13](learni
 - [Feature 11: client dashboard and telemetry API](learning/features/11-client-dashboard.md)
 - [Feature 12: PostgreSQL trip lifecycle](learning/features/12-postgres-trip-lifecycle.md)
 
-The detailed interview assignment is private and intentionally stored outside this repository. Do not copy your answer notes into public project documentation.
+Private interview assignments and answer notes live under `docs/learning/personal/`, which `.gitignore` excludes. The public feature guides document the implementation and engineering decisions without publishing personal answer notes.
 
 ## Security and performance evidence
 
@@ -60,4 +62,4 @@ The detailed interview assignment is private and intentionally stored outside th
 - [Historical PostgreSQL-backed gRPC probe](performance/GRPC_AGGREGATOR_LOCAL_LOAD.md)
 - [Latest authenticated in-memory gRPC probe](performance/GRPC_TENANT_AUTH_MEMORY_LOAD.md)
 
-Security reviews are code-level engineering reviews, not external audits. Performance reports state the store mode and workload; do not compare unlike runs as if they represent the same capacity. Backend implementation is ongoing. The DLQ redrive slice has unit coverage but still needs real-broker evidence. A client-facing UI follows backend contract and reliability completion.
+Security reviews are code-level engineering reviews, not external audits. Performance reports state the store mode and workload; do not compare unlike runs as if they represent the same capacity. Backend implementation is ongoing. The DLQ redrive slice has unit coverage but still needs real-broker evidence. The client-facing UI exposes implemented fleet, telemetry, trip, toll-zone, tariff and assessment workflows; full telemetry requires Kafka, receiver, calculator, aggregator and PostGIS PostgreSQL running together.

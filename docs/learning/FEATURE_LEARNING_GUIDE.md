@@ -1,5 +1,7 @@
 # Feature learning guide
 
+The current implementation guides include [Feature 13: tenant fleet registry](features/13-tenant-fleet-registry.md) and [Feature 14: PostGIS toll-zone assessment](features/14-postgis-toll-assessment.md). Feature 14 covers the migrations, tariff selection, spatial boundaries, replay guarantees and browser workflow.
+
 ## Distance calculation: Haversine and per-vehicle state
 
 ### Business behavior
