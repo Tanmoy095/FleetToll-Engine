@@ -44,6 +44,18 @@ The new `make tdd PKG=... TEST=...` target runs a focused named Go test; it is a
 
 Historical checkpoint status: the original pure calculation slice lacked infrastructure integration. Later PostgreSQL replay and gRPC/Kafka integration work is documented in the implementation roadmap. On the 2026-11-17 tenant increment, PostgreSQL tests passed using an isolated temporary cluster; Kafka was unavailable. This is still not an external penetration test or a 1,000-device workload.
 
+## Backend reliability checkpoint (2026-12-10)
+
+Added regression tests for same-request aggregation retries, stable source timestamps across replay, malformed-event quarantine, offset commit after DLQ delivery, and no source commit when DLQ publication fails. **RED:** the replay timestamp test failed against a temporary reproduction of the old `time.Now()` behavior because the two requests with the same event ID had different Unix timestamps. Restoring the Kafka record timestamp made the exact test pass (**GREEN**). The initial broader focused command could not resolve modules in the restricted environment; after dependencies were available, the tests passed with loopback permission:
+
+```bash
+GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go test ./distance_calculator -run '^TestKafkaConsumer' -count=1
+```
+
+The tagged real-broker check `TestKafkaConsumerPublishesMalformedTelemetryToDLQ` was attempted through `make integration-kafka` but failed while creating temporary topics: port 9092 was unavailable and the Docker daemon was not running. This feature therefore has unit evidence, but its required Kafka integration gate remains incomplete. Full repository `go test ./...`, `go test -race ./...`, and `go vet ./...` passed after the change.
+
+**REFACTOR:** extracted the DLQ broker write into `kafkaDeadLetterPublisher`, kept the consumer dependent on a narrow publisher interface, and preserved raw Kafka bytes plus source coordinates so tests can assert offset ordering without pretending a fake is a broker.
+
 ## Adversarial review notes
 
 Executed unit probes for latitude/longitude bounds, NaN, and invalid OBU IDs; all are rejected before state mutation after the fix. The in-memory map is protected by a mutex and was exercised under the race detector. The tenant-auth increment checks device credential OBU scope at WebSocket ingress and uses tenant/OBU state keys. Direct Kafka writers can still spoof messages because Kafka ACLs are absent; managed identity, bounded state lifecycle and external review remain open. No external penetration test was performed.
@@ -111,7 +123,7 @@ Added tests for downstream-success-before-commit, no commit on aggregator failur
 - `GOCACHE=/tmp/fleettoll-go-cache go test ./distance_calculator -run '^TestKafkaConsumer' -count=1` — passed after implementation with loopback access. The fake records commit attempts; HTTP fixtures exercise the historical HTTP client seam. Production Kafka aggregation now uses gRPC.
 - `GOCACHE=/tmp/fleettoll-go-cache make integration-kafka` — after resolving a cancellation race in the integration fixture, passed on the pre-tenant-auth revision against the local Compose broker. Current tenant-auth integration is pending broker availability.
 
-The consumer disables auto-commit and commits only after a successful gRPC response. A downstream failure or invalid record stops the consumer without committing. This avoids silently acknowledging an observed failure but a malformed record can block the partition. A response lost after the aggregator accepted a write can cause a repeated RPC, which the durable event ledger deduplicates. The Kafka offset and PostgreSQL work still do not share one transaction; durable state, bounded retry and an audited DLQ remain necessary for robust operation.
+At the time of the original checkpoint, the consumer disabled auto-commit and stopped without committing after a downstream failure; a malformed record could block its partition. The 2026-12-10 update adds bounded RPC retries and DLQ quarantine, but the Kafka integration gate for that update could not run successfully without a broker. Kafka offset and PostgreSQL work still do not share one transaction, and operator redrive remains future work.
 
 ## Internal protobuf/gRPC aggregation
 

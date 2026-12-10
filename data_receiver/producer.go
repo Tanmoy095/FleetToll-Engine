@@ -95,6 +95,7 @@ func (p *KafkaProducer) ProduceData(data types.OBUData) error {
 		TopicPartition: kafka.TopicPartition{Topic: &p.topic, Partition: kafka.PartitionAny},
 		Key:            key,
 		Value:          payload,
+		Timestamp:      time.Now(),
 	}
 	if err := p.producer.Produce(message, delivery); err != nil {
 		return fmt.Errorf("enqueue telemetry: %w", err)

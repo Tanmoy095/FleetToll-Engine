@@ -1,6 +1,6 @@
 # FleetToll Engine low-level design
 
-**Status:** documents the current Go implementation as of 2026-11-17, including prototype bearer authentication and tenant-scoped PostgreSQL persistence when `DATABASE_URL` is set.
+**Status:** documents the current Go implementation as of 2026-12-10, including prototype bearer authentication, tenant-scoped PostgreSQL persistence, bounded Kafka retries, and dead-letter quarantine.
 
 ## Package map
 
@@ -56,14 +56,17 @@ Generated bindings are committed and reproducible using the pinned plugin versio
 
 ## Error and cancellation flow
 
-The internal gRPC client attaches a service bearer token and sends tenant identity as a typed protobuf field. HTTP invoice reads use tenant credentials; database lookups remain tenant-scoped. A non-200 response becomes an error. The consumer wraps errors with topic/partition/offset context and exits. SIGINT/SIGTERM cancellation is converted into context cancellation by `signal.NotifyContext`; the consumer's bounded poll observes it and closes the Kafka client.
+The internal gRPC client attaches a service bearer token and sends tenant identity as a typed protobuf field. HTTP invoice reads use tenant credentials; database lookups remain tenant-scoped. A non-200 response becomes an error. The consumer wraps errors with topic/partition/offset context, retries aggregation three times, then quarantines processing failures in Kafka before advancing the source offset. SIGINT/SIGTERM cancellation is converted into context cancellation by `signal.NotifyContext`; the consumer's bounded poll observes it and closes Kafka clients.
 
 Current edge behavior:
 
 - Broker poll timeout is expected and retries the loop.
 - Other broker read errors stop the process.
-- Malformed JSON and invalid telemetry stop without offset commit; there is no DLQ yet.
-- gRPC failure stops without offset commit. PostgreSQL mode replays the saved distance; the tenant-scoped aggregate ledger handles an ambiguous RPC outcome idempotently.
+- Aggregation gets three attempts with 100 ms then 200 ms context-aware waits. The calculation and event identity are created once and reused for every attempt.
+- The receiver stamps Kafka records at ingestion; the consumer copies the Kafka timestamp into `Distance.Unix` so redelivery does not alter the aggregate tuple. Timestamp-less legacy records use deterministic sentinel `1` nanosecond after epoch.
+- After malformed JSON, calculation failure, or exhausted RPC retries, `kafkaDeadLetterPublisher` writes the original key and raw payload to `KAFKA_DLQ_TOPIC` (default `obudata.dlq`) with source topic/partition/offset and processing-error headers. `run` commits the source offset only after the per-message delivery event succeeds; a failed or timed-out DLQ write leaves the source uncommitted and stops the consumer.
+- DLQ delivery and source offset commit are separate operations. An ambiguous delivery result can duplicate the quarantine record on redelivery; source coordinates are retained to support future deduplication. No automated DLQ reader/redrive exists.
+- After three gRPC failures, the record is sent to DLQ; PostgreSQL mode replays the saved distance and the tenant-scoped aggregate ledger handles an ambiguous RPC outcome idempotently.
 - gRPC success followed by a commit error can cause replay; event identity lets both durable stores detect the repeat.
 - Cancellation can cancel an in-flight RPC, but current store interfaces do not propagate its context to SQL; the event remains uncommitted and the RPC outcome may be ambiguous.
 

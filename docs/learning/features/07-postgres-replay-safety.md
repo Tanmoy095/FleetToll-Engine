@@ -32,7 +32,7 @@ The advisory lock covers the read/modify/write sequence for one tenant/OBU, even
 | Transaction rolls back before commit | Neither inbox result nor next point persists; retry recalculates from the previous committed point |
 | PostgreSQL commits, then gRPC fails | Replay reads the stored distance and retries the aggregate request |
 | Aggregator commits, gRPC response is lost | Replay sends the same event ID; unique ledger row prevents double addition |
-| Aggregator rejects conflicting event-ID reuse | Consumer does not commit; operator intervention is needed because DLQ is not implemented |
+| Aggregator rejects conflicting event-ID reuse | The consumer retries aggregation up to three times, then copies the unchanged event to DLQ and commits only after broker delivery confirmation; operator inspection/redrive is still manual |
 | `DATABASE_URL` unset | In-memory fallback is used; restart/replay guarantees do not apply |
 
 Kafka offset commit and the PostgreSQL/gRPC operations still do not share a distributed transaction. The guarantee is at-least-once delivery with idempotent database effects.

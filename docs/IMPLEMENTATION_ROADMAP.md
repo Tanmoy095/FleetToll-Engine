@@ -1,6 +1,6 @@
 # FleetToll implementation roadmap
 
-Updated: 2026-11-17. This is an evidence-based progress record, not a production-readiness claim.
+Updated: 2026-12-10. This is an evidence-based progress record, not a production-readiness claim.
 
 ## Implemented and verified slices
 
@@ -12,6 +12,7 @@ Updated: 2026-11-17. This is an evidence-based progress record, not a production
 - [x] PostgreSQL persistence mode for the trip inbox/baseline and aggregate event ledger. The calculator transaction stores `processed_telemetry` and `trip_state` together. Replays reuse the saved distance; aggregator unique-key insertion prevents duplicate total contribution.
 - [x] Stable event identity built from Kafka topic, partition and offset; conflicts that reuse one event ID for different OBU/distance data are rejected.
 - [x] Versioned protobuf contract and generated gRPC client/server for internal aggregation; tenant ID is part of the typed message, gRPC and aggregate HTTP require a shared service token, invoice HTTP requires a tenant operator credential.
+- [x] Kafka aggregation retries are bounded to three attempts with context-aware delays. Failed/malformed records are copied unchanged to a configurable dead-letter topic with original key and source topic/partition/offset/error headers. The original Kafka offset commits only after the broker confirms DLQ delivery.
 - [x] Earlier local 1,000-concurrent-call gRPC probe against PostgreSQL (2026-11-16): 1,000 successes, zero errors, p95 319.9 ms. This is a one-shot result for the earlier revision, not a tenant-isolation performance result.
 - [x] Real PostgreSQL 15 integration checks for calculator replay across a new service instance, baseline continuity, duplicate aggregate writes, event-ID conflict and SQL-shaped input.
 - [x] Local 1,000-request concurrency probe for the PostgreSQL-backed HTTP aggregator. The initial implementation produced 53 client timeouts; after reducing the normal insert path from explicit `BEGIN`/insert/`COMMIT` to one parameterized autocommit insert, later runs completed 1,000/1,000 with zero errors. The latest run measured 1,911.2 req/s and p95 456 ms, with substantial variance between runs; results and limits are recorded in `docs/performance/AGGREGATE_API_LOCAL_LOAD.md`.
@@ -20,23 +21,25 @@ Updated: 2026-11-17. This is an evidence-based progress record, not a production
 
 Tenant isolation is implemented across credential-derived device identity, OBU allowlists, tenant-scoped memory/PostgreSQL access, tenant-qualified Kafka keys, migration 002, tenant-aware protobuf fields, and service-token protection for internal aggregation. The exact checks and limits for this revision are:
 
+The current backend checkpoint adds bounded downstream retry and poison-event quarantine. Focused unit tests cover stable event identity across retries, malformed-event quarantine, successful DLQ publication before commit, and no source commit when DLQ publishing fails. A tagged real-broker test creates source and DLQ topics and checks the copied bytes, key and source metadata. `make integration-kafka` was attempted but failed: topic creation timed out because the Docker daemon was unavailable and port 9092 had no broker. Do not mark Kafka integration as verified for this change.
+
 - Full unit suite, race detector, and `go vet` passed.
 - Tagged PostgreSQL integration suite passed twice against an isolated local PostgreSQL cluster. It covers migration/backfill, configured-tenant validation, replay, and same OBU/event IDs across tenants.
-- Kafka integration was not run because no broker was listening. Earlier real-broker results apply to the prior revision; rerun after the tenant key/auth change.
+- Kafka integration for the current code was attempted but failed to create topics because no broker was listening. Earlier real-broker results apply to a prior revision; rerun with Kafka and DLQ topics available.
 - Authenticated 1,000-call gRPC probe passed with zero errors against the in-memory store. This is not a PostgreSQL load result.
 - Security review was adversarial self-review, not an independent audit.
 
-Credential configuration is a prototype shared-secret scheme. Tenant provisioning beyond seeded tenant 1 is manual. Rotation, revocation, TLS/mTLS, audit events, rate limits and managed identity remain open. Legacy messages without tenant ID map to tenant 1 for compatibility; remove that fallback before accepting untrusted producers. DLQ/retry, PostGIS, financial-grade billing, tracing, production topology and an external penetration test are not implemented. No 1,000-WebSocket or sustained combined-workload test has run.
+Credential configuration is a prototype shared-secret scheme. Tenant provisioning beyond seeded tenant 1 is manual. Rotation, revocation, TLS/mTLS, audit events, rate limits and managed identity remain open. Legacy messages without tenant ID map to tenant 1 for compatibility; remove that fallback before accepting untrusted producers. DLQ inspection/redrive, PostGIS, financial-grade billing, tracing, production topology and an external penetration test are not implemented. No 1,000-WebSocket or sustained combined-workload test has run. No frontend is integrated.
 
 ## Next implementation sequence
 
-1. Re-run all five engineering gates after this feature: tests, real integration, RED/GREEN/REFACTOR evidence, adversarial security review and measured performance. Fix failed gates before adding scope.
+1. Current local gates: full unit suite, race detector and `go vet` passed on 2026-12-10. The DLQ real-broker integration gate failed to start without a broker; no load test was run for this slice. Re-run the missing gates in the isolated Compose environment before treating this feature as accepted.
 2. Replace prototype shared bearer secrets with managed identity, rotation/revocation, TLS/mTLS, audit events and rate limiting; remove tenant-1 compatibility fallbacks.
-3. Add bounded Kafka retry, poison-event handling, DLQ, alerting and operator-controlled replay.
+3. Verify the new retry/DLQ behavior against a real broker; then add an audited inspection/redrive workflow that preserves the original event identity and prevents accidental cross-tenant replay.
 4. Define retention, backup/restore, pool sizing and low-downtime migration operations.
 5. Add PostGIS toll zones, boundary semantics, effective-dated tariffs and toll assessment.
 6. Replace prototype floating-point amounts with an integer-minor-unit ledger, immutable invoices and reconciliation.
 7. Add trace propagation, bounded-cardinality metrics, dashboards, SLOs, 1,000-WebSocket and combined-load runs; profile before tuning.
-8. Improve the simulator and provide a deterministic end-to-end demo.
+8. Improve the simulator and provide a deterministic end-to-end demo; integrate the client-facing frontend only after backend contracts stabilize.
 
 Each feature needs a demonstrated RED/GREEN/REFACTOR loop, meaningful unit tests, real integration tests where infrastructure is relevant, a local adversarial review, honest measured performance evidence and a learning guide.

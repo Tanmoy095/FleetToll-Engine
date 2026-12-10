@@ -3,11 +3,13 @@
 - Status: Accepted; historical snapshot updated by ADR-021 and ADR-023
 - Date: 2026-11-15
 
+> **Current behavior:** bounded aggregation retries and DLQ quarantine were added later; see [ADR-024](ADR-024-kafka-retry-and-dead-letter-quarantine.md). This ADR preserves the original fail-stop decision and evidence.
+
 ## Context
 
 At the time of this decision, the distance calculator consumed GPS telemetry, updated per-OBU distance state and sent distance to the aggregator over HTTP. The current path uses tenant-scoped PostgreSQL state and authenticated gRPC. The original consumer enabled Kafka's default automatic offset commits, continued after processing errors and could acknowledge records whose downstream operation had failed. It also used a hard-coded broker and had no cancellation path.
 
-## Problem and requirements
+## Problem and requirements at decision time
 
 An event must not be acknowledged until authenticated gRPC aggregation returns success. Consumer shutdown must stop polling promptly and close the Kafka client. Broker, decode, calculation, aggregator and commit failures must be visible and must stop this process rather than silently advance past work. The behavior must be testable without pretending a fake is a real Kafka integration test.
 
@@ -19,7 +21,7 @@ An event must not be acknowledged until authenticated gRPC aggregation returns s
 4. Retry gRPC in an unbounded loop. Rejected for this increment because it can hold a partition indefinitely and has no retry budget, DLQ or idempotency key.
 5. Stop without committing on processing failure. Selected as a fail-stop boundary: after process restart/group reassignment, Kafka can redeliver from the last committed offset. A poison event can block its partition until operator action; a DLQ policy is a follow-up.
 
-## Decision
+## Original decision (historical)
 
 `newKafkaConsumer` uses `enable.auto.commit=false`, a configurable broker address and group ID, and earliest offset reset for a new group. The consumer polls with a bounded timeout, processes one record, sends the tenant-qualified distance through authenticated gRPC using the run context, and calls `CommitMessage` only after a successful aggregator response. Any decode, calculation, downstream or commit error terminates the loop with topic/partition/offset context. `Start(ctx)` owns and closes the consumer. The executable derives cancellation from SIGINT/SIGTERM.
 
@@ -43,4 +45,4 @@ The process should be restarted only after downstream recovery, with the current
 
 ## Consequences and reconsideration
 
-The consumer now makes offset advancement explicit and has a bounded cancellation delay of one poll timeout. Revisit this ADR when durable state and event idempotency are available, and add bounded retries plus a DLQ/inbox policy that can distinguish poison data from transient dependency failures without losing financial events.
+The original change made offset advancement explicit and bounded cancellation delay to one poll timeout. Subsequent durable state and event idempotency led to bounded retries and DLQ quarantine in ADR-024. The real-broker evidence for ADR-024 remains pending.

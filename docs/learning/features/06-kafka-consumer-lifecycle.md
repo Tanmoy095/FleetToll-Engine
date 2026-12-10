@@ -33,7 +33,9 @@ This is an at-least-once delivery attempt, not an end-to-end exactly-once guaran
 
 There is a second, more fundamental gap in volatile mode: `CalculateDistance` advances its in-memory previous-point state before gRPC succeeds; a process restart loses the map. Explicit offset commits alone cannot repair this. Durable mode addresses this through a transactional PostgreSQL inbox and trip state, then idempotent aggregation. Kafka, PostgreSQL and gRPC still do not share one transaction, so the guarantee is at-least-once with idempotent effects.
 
-Malformed or invalid records stop the consumer without committing. That avoids silently discarding data, but a poison event can block its partition. A bounded retry/DLQ policy with auditable replay and alerting is required before production.
+The current implementation retries aggregation up to three times with the same calculated event identity. Decode, calculation and exhausted aggregation failures are copied to the configured DLQ with source coordinates. The source offset is committed only after the DLQ broker delivery is confirmed; failure to publish leaves the original uncommitted. This reduces poison-record partition blocking but does not provide an operator review or redrive workflow.
+
+The receiver writes a Kafka timestamp at ingestion. The calculator uses that stable timestamp for `Distance.Unix`; using `time.Now()` at processing time would alter the event tuple on replay and could trigger a false event-ID conflict. Timestamp-less legacy records get a stable positive sentinel; do not use that fallback as a business event time.
 
 ## TDD and verification
 
@@ -48,7 +50,7 @@ Historical test note: the original HTTP integration attempt failed because the t
 
 ## Security review
 
-Adversarial scenarios exercised: a downstream aggregation error must not result in `CommitMessage`; a Kafka commit error must terminate instead of continuing; malformed JSON returns a processing error and is not acknowledged. The tests confirm these behaviors. The local Kafka broker still has no TLS/SASL/ACL. Device credentials are enforced at WebSocket ingestion, but a producer with direct broker access can still forge telemetry. There are no payload quotas, retry budget or DLQ. A party able to publish a malformed record directly to the broker can block its partition. See `docs/security/KAFKA_REVIEW.md`; no external penetration test was performed.
+Adversarial unit scenarios cover a failed DLQ write with no source commit, a successful DLQ publish before commit, malformed input quarantine, and stable tenant/event identity across three aggregation attempts. The tagged real-broker test checks the actual DLQ value, key and provenance headers but has not run in this environment. The local Kafka broker still has no TLS/SASL/ACL. Device credentials are enforced at WebSocket ingestion, but a producer with direct broker access can forge telemetry. DLQ retention/access controls, alerting and operator redrive remain open. See `docs/security/KAFKA_REVIEW.md`; no external penetration test was performed.
 
 ## Performance and concurrency
 
@@ -56,16 +58,16 @@ One record is processed at a time per consumer instance, so partition order is p
 
 ## Interview explanation
 
-"I disabled auto-commit and explicitly commit each Kafka record only after its downstream gRPC operation succeeds. The loop stops on errors so it cannot advance later offsets past a failed earlier record. This yields replay potential, but the RPC and Kafka offset are separate systems: a lost response can repeat the write. In PostgreSQL mode, the processing inbox and trip baseline commit together, while the aggregate ledger deduplicates the same event ID. Those are separate database effects around a separate Kafka offset, so I call it at-least-once with idempotent database effects, not exactly-once."
+"I disabled auto-commit and commit after either aggregation succeeds or a failed record is confirmed in the DLQ. Aggregation gets three attempts with the same event ID and source timestamp. If DLQ delivery fails, the source offset stays uncommitted. The RPC, DLQ write and offset commit are separate operations, so ambiguous outcomes can repeat work. PostgreSQL inbox/state and aggregate event keys protect database effects in durable mode. The guarantee is at-least-once with idempotent effects, not exactly-once."
 
 Questions to practice:
 
 1. Why can committing after gRPC still produce duplicate billing?
 2. What does Kafka commit ordering guarantee within one partition?
-3. Why does a fail-stop poison event hurt availability?
+3. Which broker delivery evidence must be observed before advancing the source offset after quarantine?
 4. Why isn't an idempotent Kafka producer enough to deduplicate downstream gRPC side effects?
 5. How does the composite tenant/event key affect inbox idempotency?
 
 ## Exercise
 
-Extend the DLQ/replay design with tenant identity and an operator audit trail. Define how you avoid advancing a Kafka offset before a durable DLQ record exists, how redrive preserves the original event identity, and which database idempotency keys protect billing.
+Design an operator redrive workflow for the DLQ. Specify tenant authorization, audit fields, source-coordinate deduplication, whether replay returns to the source or a retry topic, and how database idempotency protects distance totals if the original gRPC write succeeded but the response was lost. Do not implement it before you can explain how it avoids offset/data loss windows.

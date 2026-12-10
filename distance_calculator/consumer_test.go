@@ -5,21 +5,24 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Tanmoy095/FleetToll-Engine/distance_calculator/client"
+	"github.com/Tanmoy095/FleetToll-Engine/types"
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 )
 
 type fakeKafkaConsumer struct {
-	mu          sync.Mutex
-	message     *kafka.Message
-	commits     int
-	commitErr   error
-	messageRead chan struct{}
-	closed      bool
+	mu              sync.Mutex
+	message         *kafka.Message
+	commits         int
+	commitErr       error
+	messageRead     chan struct{}
+	closed          bool
+	stopAfterCommit bool
 }
 
 func (f *fakeKafkaConsumer) ReadMessage(timeout time.Duration) (*kafka.Message, error) {
@@ -30,6 +33,9 @@ func (f *fakeKafkaConsumer) ReadMessage(timeout time.Duration) (*kafka.Message, 
 		f.message = nil
 		close(f.messageRead)
 		return msg, nil
+	}
+	if f.stopAfterCommit && f.commits > 0 {
+		return nil, kafka.NewError(kafka.ErrFatal, "test complete", false)
 	}
 	return nil, kafka.NewError(kafka.ErrTimedOut, "poll timeout", false)
 }
@@ -165,3 +171,159 @@ func TestKafkaConsumerStartClosesReaderAfterCancellation(t *testing.T) {
 		t.Fatal("consumer reader was not closed by Start")
 	}
 }
+
+type recordingDeadLetterPublisher struct {
+	mu       sync.Mutex
+	messages []*kafka.Message
+	errors   []string
+	err      error
+	called   chan struct{}
+}
+
+func (p *recordingDeadLetterPublisher) Publish(_ context.Context, message *kafka.Message, cause error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.messages = append(p.messages, message)
+	p.errors = append(p.errors, cause.Error())
+	if p.called != nil {
+		select {
+		case p.called <- struct{}{}:
+		default:
+		}
+	}
+	return p.err
+}
+
+func TestKafkaConsumerQuarantinesMalformedRecordBeforeCommit(t *testing.T) {
+	reader := &fakeKafkaConsumer{
+		message:         &kafka.Message{Value: []byte(`{"obuID":`), TopicPartition: kafka.TopicPartition{Topic: stringPointer("obudata"), Partition: 2, Offset: 17}},
+		messageRead:     make(chan struct{}),
+		stopAfterCommit: true,
+	}
+	dlq := &recordingDeadLetterPublisher{}
+	c := newKafkaConsumerWithReader(reader, NewCalculatorService(), client.NewClient("http://127.0.0.1:1"), dlq)
+	if err := c.run(context.Background()); err == nil {
+		t.Fatal("expected consumer to stop after quarantining one record")
+	}
+	reader.mu.Lock()
+	commits := reader.commits
+	reader.mu.Unlock()
+	if commits != 1 {
+		t.Fatalf("commits = %d, want 1 after successful DLQ publication", commits)
+	}
+	if len(dlq.messages) != 1 || len(dlq.errors) != 1 {
+		t.Fatalf("DLQ calls = %d, want exactly one", len(dlq.messages))
+	}
+	if got := string(dlq.messages[0].Value); got != `{"obuID":` {
+		t.Fatalf("DLQ payload = %q, want original bytes", got)
+	}
+}
+
+func TestKafkaConsumerDoesNotCommitWhenDeadLetterPublishFails(t *testing.T) {
+	reader := &fakeKafkaConsumer{
+		message:     &kafka.Message{Value: []byte(`{"obuID":`)},
+		messageRead: make(chan struct{}),
+	}
+	dlq := &recordingDeadLetterPublisher{err: errors.New("broker unavailable")}
+	c := newKafkaConsumerWithReader(reader, NewCalculatorService(), client.NewClient("http://127.0.0.1:1"), dlq)
+	if err := c.run(context.Background()); err == nil {
+		t.Fatal("expected DLQ publish error")
+	}
+	reader.mu.Lock()
+	commits := reader.commits
+	reader.mu.Unlock()
+	if commits != 0 {
+		t.Fatalf("commits = %d, want 0 when DLQ publication fails", commits)
+	}
+}
+
+type retryRecordingAggregator struct {
+	calls    int
+	failures int
+	requests []types.Distance
+}
+
+func (a *retryRecordingAggregator) AggregateInvoiceContext(_ context.Context, distance types.Distance) error {
+	a.calls++
+	a.requests = append(a.requests, distance)
+	if a.calls <= a.failures {
+		return errors.New("temporary aggregator failure")
+	}
+	return nil
+}
+
+func TestKafkaConsumerRetriesAggregationWithStableEvent(t *testing.T) {
+	aggregator := &retryRecordingAggregator{failures: 2}
+	consumer := newKafkaConsumerWithReader(&fakeKafkaConsumer{}, NewCalculatorService(), aggregator)
+	message := &kafka.Message{
+		Value:          []byte(`{"tenantID":3,"obuID":71,"lat":0,"long":1}`),
+		TopicPartition: kafka.TopicPartition{Topic: stringPointer("obudata"), Partition: 4, Offset: 29},
+	}
+	if err := consumer.processMessage(context.Background(), message); err != nil {
+		t.Fatalf("processMessage returned error after retry succeeded: %v", err)
+	}
+	if aggregator.calls != 3 {
+		t.Fatalf("aggregation calls = %d, want 3", aggregator.calls)
+	}
+	for _, request := range aggregator.requests {
+		if request.TenantID != 3 || request.EventID != "obudata:4:29" || request.OBUID != 71 {
+			t.Errorf("retry changed event identity or scope: %+v", request)
+		}
+	}
+	for i := 1; i < len(aggregator.requests); i++ {
+		if aggregator.requests[i] != aggregator.requests[0] {
+			t.Fatalf("retry payload %d differs: got %+v, want %+v", i, aggregator.requests[i], aggregator.requests[0])
+		}
+	}
+}
+
+func TestKafkaConsumerUsesStableSourceTimestampForReplay(t *testing.T) {
+	aggregator := &retryRecordingAggregator{}
+	consumer := newKafkaConsumerWithReader(&fakeKafkaConsumer{}, NewCalculatorService(), aggregator)
+	sourceTime := time.Date(2026, 12, 10, 12, 30, 0, 0, time.UTC)
+	message := &kafka.Message{
+		Value:          []byte(`{"tenantID":3,"obuID":71,"lat":0,"long":1}`),
+		Timestamp:      sourceTime,
+		TopicPartition: kafka.TopicPartition{Topic: stringPointer("obudata"), Partition: 4, Offset: 30},
+	}
+	if err := consumer.processMessage(context.Background(), message); err != nil {
+		t.Fatalf("first processMessage: %v", err)
+	}
+	if err := consumer.processMessage(context.Background(), message); err != nil {
+		t.Fatalf("replayed processMessage: %v", err)
+	}
+	if len(aggregator.requests) != 2 || aggregator.requests[0] != aggregator.requests[1] {
+		t.Fatalf("replayed aggregate requests differ: %+v", aggregator.requests)
+	}
+	if got := aggregator.requests[0].Unix; got != sourceTime.UnixNano() {
+		t.Fatalf("event timestamp = %d, want Kafka source timestamp %d", got, sourceTime.UnixNano())
+	}
+}
+
+func TestKafkaConsumerQuarantinesAfterBoundedAggregationRetries(t *testing.T) {
+	aggregator := &retryRecordingAggregator{failures: maxAggregateAttempts}
+	reader := &fakeKafkaConsumer{
+		message:         &kafka.Message{Value: []byte(`{"tenantID":3,"obuID":71,"lat":0,"long":1}`), TopicPartition: kafka.TopicPartition{Topic: stringPointer("obudata"), Partition: 4, Offset: 29}},
+		messageRead:     make(chan struct{}),
+		stopAfterCommit: true,
+	}
+	dlq := &recordingDeadLetterPublisher{}
+	consumer := newKafkaConsumerWithReader(reader, NewCalculatorService(), aggregator, dlq)
+	if err := consumer.run(context.Background()); err == nil {
+		t.Fatal("expected fake reader to stop the consumer after one quarantined record")
+	}
+	if aggregator.calls != maxAggregateAttempts {
+		t.Fatalf("aggregation attempts = %d, want %d", aggregator.calls, maxAggregateAttempts)
+	}
+	reader.mu.Lock()
+	commits := reader.commits
+	reader.mu.Unlock()
+	if commits != 1 {
+		t.Fatalf("commits = %d, want 1 after DLQ publication", commits)
+	}
+	if len(dlq.messages) != 1 || !strings.Contains(dlq.errors[0], "after 3 attempts") {
+		t.Fatalf("DLQ messages/errors = %d/%v, want one bounded-retry failure", len(dlq.messages), dlq.errors)
+	}
+}
+
+func stringPointer(value string) *string { return &value }

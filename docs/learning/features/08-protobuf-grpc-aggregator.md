@@ -70,7 +70,7 @@ The tenant-auth revision added `tenant_id` fields to aggregate and invoice proto
 - The gRPC handler receives `context.Context`, but the current domain/store interfaces do not take context. A cancelled RPC might not stop a running SQL statement.
 - `DialGRPC` blocks until a connection is ready or its caller deadline expires. This catches a missing local service at startup; it does not add retry policy to individual RPCs.
 - PostgreSQL ledger uniqueness handles duplicate attempts, but the Kafka offset and SQL commit are separate. The claim is at-least-once delivery with idempotent database effects, not exactly-once processing.
-- A poison event/conflict can still stop its Kafka partition. DLQ and operator replay are later work.
+- Exhausted aggregation errors are retried three times, then quarantined to the configured Kafka DLQ; the source offset commits only after delivery acknowledgment. Operator review/redrive remains later work.
 - Middleware now records a failure boolean instead of raw error details. See the security review for findings and evidence.
 
 ## Verify locally

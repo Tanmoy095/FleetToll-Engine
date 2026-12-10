@@ -32,7 +32,7 @@ The consumer acknowledges Kafka only after its authenticated gRPC aggregation ca
 ## Consequences and trade-offs
 
 - Replays after a committed calculator transaction return the original result, so a new process can safely resume.
-- A database outage stops processing without committing Kafka; the event remains available for retry. A poison event can still block its partition because DLQ handling is not implemented.
+- A database outage stops processing without committing Kafka; after three failed aggregation attempts the consumer quarantines the original event and advances only after broker delivery confirmation. Operator inspection/redrive remains manual; see ADR-024.
 - PostgreSQL serializes processing per tenant/OBU identity. This provides simple correctness but may constrain a single very hot vehicle key; profile before changing.
 - Each event creates inbox and aggregate rows. Retention, partitioning, archival and deletion policy are future operational work.
 - `eventID` is a Kafka identity, not proof of caller identity. The tenant-auth increment now protects transport boundaries and scopes all store identities; shared-secret and legacy tenant-1 compatibility limits remain.

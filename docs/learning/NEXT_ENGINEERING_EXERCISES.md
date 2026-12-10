@@ -1,6 +1,6 @@
 # FleetToll learning checkpoint
 
-This file contains foundational retrospective exercises from earlier implementation stages. PostgreSQL, protobuf/gRPC, and tenant isolation are now implemented. Start with the current tenant isolation exercise at the end, then use the earlier prompts to test whether you can explain the full delivery path and its failure windows.
+This file contains foundational retrospective exercises from earlier implementation stages. PostgreSQL, protobuf/gRPC, tenant isolation, bounded aggregation retries, and DLQ quarantine are now implemented in code. Kafka DLQ integration is pending broker availability; operator review/redrive is still future work. Start with the tenant-isolation exercise and the current consumer recovery test below, then use the earlier prompts to explain the delivery path and its failure windows.
 
 ## Exercise 1 — Trace one telemetry record
 
@@ -22,7 +22,7 @@ Write a short sequence diagram or numbered trace from a WebSocket frame through 
 4. What can happen if the aggregator stores a distance but its gRPC response is lost?
 5. What is lost if the distance-calculator process restarts after a committed record?
 6. Why does turning off Kafka auto-commit not create a transaction spanning Kafka and the aggregator?
-7. What would a malformed event do to its partition today, and what is missing to recover safely?
+7. How does malformed-event quarantine avoid blocking the partition, and what operator recovery controls are still missing?
 8. Name the tests that cover commit ordering and the real Kafka integration scenario.
 
 Deliverable: a one-page explanation plus one failure timeline for “aggregator accepted the gRPC write, client timed out before receiving the response.” Be precise about what the current code proves and what it does not prove.
@@ -48,3 +48,7 @@ Before moving on, be able to explain why “commit Kafka after gRPC succeeds” 
 ## Exercise 3 — Tenant isolation and authorization
 
 The implementation now includes tenant identity across the receiver, Kafka, calculator state, protobuf/gRPC and aggregator storage. Before changing it, complete the private **Session 5 — Tenant isolation, authorization and migration review** in your personal practice file. Do not commit your answers. Then independently add a real PostgreSQL test for same OBU/event IDs in two tenants, an invoice authorization test, and a focused Go map/slice grouping exercise. Your explanation must cover the shared token trust boundary, the tenant-1 legacy fallback, composite keys, migration locking, and a production identity/rotation design. See [Feature 09](features/09-tenant-isolation.md).
+
+## Exercise 4 — Kafka retry and DLQ failure timeline
+
+Read `distance_calculator/consumer.go`, `distance_calculator/dead_letter.go`, `distance_calculator/consumer_test.go`, and ADR-024. Draw two timelines: (a) the aggregator accepted a write but its response was lost, and (b) the DLQ broker accepted a record but the producer did not observe delivery confirmation. For each, state whether the source offset commits, what can be duplicated, how PostgreSQL event identity protects totals, and what evidence an operator needs before redrive. Then add a test for context cancellation while waiting for DLQ delivery. Do not change production code until the current unit and real-broker integration cases are understood.

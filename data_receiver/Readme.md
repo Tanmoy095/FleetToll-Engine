@@ -37,3 +37,5 @@ The real broker delivery test is included in `make integration-kafka`. Tests cov
 ## Current security and lifecycle limits
 
 The endpoint now requires device bearer authentication and derives tenant identity from the credential, with an OBU allowlist. Managed revocation/rotation, connection quotas, enforced TLS and graceful shutdown across WebSockets/Kafka remain open. See `docs/security/TENANT_ISOLATION_REVIEW.md` and `docs/security/KAFKA_REVIEW.md`.
+
+The distance consumer retries gRPC aggregation up to three times and sends malformed or exhausted events to `KAFKA_DLQ_TOPIC` (default `obudata.dlq`). It advances the source offset only after the DLQ broker delivery is confirmed. This repository revision has unit coverage, but the tagged real-broker DLQ test did not run successfully because no Kafka broker was available. See [ADR-024](../docs/architecture/decisions/ADR-024-kafka-retry-and-dead-letter-quarantine.md).

@@ -20,6 +20,8 @@ This index describes what each documentation area covers. Current implementation
 - [PostgreSQL replay safety](architecture/decisions/ADR-021-postgres-inbox-and-idempotent-distance-ledger.md)
 - [Protobuf/gRPC contract](architecture/decisions/ADR-022-internal-grpc-aggregator.md)
 - [Tenant isolation/auth](architecture/decisions/ADR-023-tenant-isolation-and-auth.md)
+- [Bounded Kafka retries and dead-letter quarantine](architecture/decisions/ADR-024-kafka-retry-and-dead-letter-quarantine.md)
+- [Data receiver setup and telemetry contract](../data_receiver/Readme.md)
 
 ## Learning and assignments
 
@@ -49,4 +51,4 @@ The detailed interview assignment is private and intentionally stored outside th
 - [Historical PostgreSQL-backed gRPC probe](performance/GRPC_AGGREGATOR_LOCAL_LOAD.md)
 - [Latest authenticated in-memory gRPC probe](performance/GRPC_TENANT_AUTH_MEMORY_LOAD.md)
 
-Security reviews are code-level engineering reviews, not external audits. Performance reports state the store mode and workload; do not compare unlike runs as if they represent the same capacity.
+Security reviews are code-level engineering reviews, not external audits. Performance reports state the store mode and workload; do not compare unlike runs as if they represent the same capacity. Backend implementation is ongoing; a client-facing UI is deferred until backend contracts and security/reliability gates are stable.

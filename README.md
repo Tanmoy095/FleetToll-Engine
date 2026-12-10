@@ -16,9 +16,11 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 | Internal aggregation RPC | Implemented | Versioned Protocol Buffers contract and gRPC client/server; the Kafka calculator uses gRPC, while HTTP remains for the current demo API |
 | Toll zones and pricing | Planned | PostGIS geometry, tariff versioning and toll assessment are not implemented |
 | Identity and tenant authorization | Implemented prototype | Device and tenant bearer credentials; tenant-scoped calculator state, distance ledger, invoice lookup, Kafka key and internal service RPC; provisioning and production identity remain manual |
-| DLQ and operator replay | Planned | A poison Kafka record can still block its partition |
+| Kafka retry and dead-letter quarantine | Implemented; broker integration pending | Aggregation retries are bounded; source offset advances only after successful DLQ delivery. Operator inspection/redrive is not implemented |
+| Toll pricing, financial invoices, reconciliation | Planned | No PostGIS toll-zone engine, immutable money ledger, or external statement matching yet |
+| Client-facing frontend | Planned | Current project exposes a tenant-authenticated HTTP invoice API; no UI is integrated yet |
 | Tracing, metrics and dashboards | Planned | Not implemented |
-| Large-scale workload | In progress | A reproducible 1,000-request local API probe is included; it is not a 1,000-WebSocket test or production capacity claim |
+| Large-scale workload | Partial | Historical API probes exist; current DLQ/tenant-auth broker behavior and 1,000-device workload are not verified |
 
 ## Architecture
 
@@ -125,6 +127,8 @@ The first point initializes a baseline and contributes zero kilometers. Later po
 | `KAFKA_BROKERS` | `localhost:9092` | Receiver and calculator broker |
 | `KAFKA_TOPIC` | `obudata` | Telemetry topic |
 | `KAFKA_CONSUMER_GROUP` | `fleettoll-distance-calculator` | Calculator consumer group |
+| `KAFKA_DLQ_TOPIC` | `obudata.dlq` | Quarantine topic for malformed events and records that fail bounded retries; provision it before starting the calculator |
+| `KAFKA_DLQ_TOPIC` | `obudata.dlq` | Quarantine topic for malformed events and records that fail bounded aggregation retries; provision it before starting the calculator |
 | `DATABASE_URL` | unset | Enables durable calculator and aggregator PostgreSQL mode |
 | `AGGREGATOR_GRPC_TARGET` | `127.0.0.1:3001` | Internal gRPC target used by the distance calculator |
 | `FLEETTOLL_TENANT_API_KEYS` | required | JSON array of tenant/device credentials; tokens must have at least 32 bytes |
@@ -144,7 +148,13 @@ GOCACHE=/tmp/fleettoll-go-cache make integration-kafka
 GOCACHE=/tmp/fleettoll-go-cache make integration-postgres
 ```
 
-The integration targets require the local Compose dependencies. The PostgreSQL tests exercise actual SQL and transaction behavior, not an in-memory substitute. gRPC transport tests open a real loopback TCP listener and run the generated client against the server adapter. `make integration-kafka` now covers the real Kafka consumer through the gRPC boundary.
+The integration targets require the local Compose dependencies. The PostgreSQL tests exercise actual SQL and transaction behavior, not an in-memory substitute. gRPC transport tests open a real loopback TCP listener and run the generated client against the server adapter. `make integration-kafka` covers keyed publication, real consumer processing and DLQ quarantine. Provision the DLQ topic in a production-like Kafka environment before starting the consumer.
+
+For the local broker, provision the default quarantine topic before starting the calculator:
+
+```bash
+docker exec broker kafka-topics --bootstrap-server localhost:9092 --create --if-not-exists --topic obudata.dlq --partitions 1 --replication-factor 1
+```
 
 To regenerate protobuf bindings, install the pinned Go plugins with `make install-proto-tools`, ensure `protoc` is on `PATH`, then run `make generate-proto`. Keep field numbers stable; reserve deleted numbers and names. See [ADR-022](docs/architecture/decisions/ADR-022-internal-grpc-aggregator.md) and the [gRPC learning guide](docs/learning/features/08-protobuf-grpc-aggregator.md).
 
@@ -169,7 +179,7 @@ Historical verification on 2026-11-16, before tenant authentication was added, i
 - 1,000 concurrent gRPC calls against PostgreSQL — 1,000 succeeded, zero errors, p95 319.9 ms. This is a local one-shot result, not a capacity guarantee; see [`docs/performance/GRPC_AGGREGATOR_LOCAL_LOAD.md`](docs/performance/GRPC_AGGREGATOR_LOCAL_LOAD.md).
 - That revision used unauthenticated plaintext gRPC; the 2026-11-17 tenant-auth increment added a shared service bearer token. Plaintext transport and shared-token limits remain; see [`docs/security/GRPC_AGGREGATOR_REVIEW.md`](docs/security/GRPC_AGGREGATOR_REVIEW.md).
 
-### Latest verification (2026-11-17)
+### Previously recorded verification (2026-11-17)
 
 - `go test ./...`, `go test -race ./...`, and `go vet ./...` passed.
 - PostgreSQL integration passed twice against a temporary PostgreSQL 15 cluster, including tenant migration/backfill, tenant validation, replay and same-ID cross-tenant isolation.
@@ -178,6 +188,14 @@ Historical verification on 2026-11-16, before tenant authentication was added, i
 - Security review was an adversarial self-review, not an independent audit.
 
 These checks verify the feature in a local development environment; they are not external penetration-test evidence, a 1,000-WebSocket run, or a production availability/capacity claim.
+
+### Current backend checkpoint (2026-12-10)
+
+- `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go test ./...` — passed.
+- `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go test -race ./...` — passed; macOS emitted non-fatal linker `LC_DYSYMTAB` warnings for test binaries.
+- `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go vet ./...` — passed.
+- The new `make integration-kafka` attempt failed to create temporary topics because no broker was available (`localhost:9092` connection was denied/timed out and Docker was not running). Do not treat the new DLQ path as real-broker verified.
+- No load test was run for bounded retry/DLQ. Backend work is ongoing, and no client-facing frontend is integrated yet.
 
 ### Local concurrent API probe
 
@@ -203,16 +221,19 @@ Key concepts to be ready to explain:
 - A tenant-qualified advisory lock serializes updates for one tenant/OBU while allowing other tenant/vehicle pairs to proceed concurrently.
 - The database transaction and Kafka offset commit are separate, so the honest guarantee is at-least-once delivery plus idempotent effects.
 
-## Roadmap
+## Remaining backend and delivery roadmap
 
 1. Replace prototype shared bearer secrets with managed tenant/device identity, rotation, TLS/mTLS and auditable onboarding; add fleet/vehicle ownership relationships.
-2. Add bounded retry, poison-event handling, a DLQ and operator-controlled replay.
-3. Add PostGIS toll zones, geofence semantics and effective-dated pricing.
-4. Replace prototype amounts with an integer-minor-unit ledger and immutable invoices; add statement reconciliation.
-5. Add OpenTelemetry traces, bounded-cardinality metrics, dashboards, SLOs and alerts.
-6. Run failure-injection, 1,000 concurrent API users, 1,000 WebSocket devices and combined load where the development environment permits; profile measured bottlenecks.
+2. Add DLQ inspection, audited operator redrive that preserves original event identity, and alerting. Retry/quarantine publication is implemented, but live-broker behavior is pending verification.
+3. Add fleet/vehicle administration, trip lifecycle and ordering policy.
+4. Add PostGIS toll zones, geofence boundary semantics, effective-dated pricing, route quotes and toll assessment.
+5. Replace prototype floating-point amounts with an integer-minor-unit ledger, immutable invoices and adjustment/reversal semantics; add external statement reconciliation.
+6. Add managed identity/credential lifecycle, TLS/mTLS, rate limits, Kafka ACLs and audited administrative operations.
+7. Add OpenTelemetry traces, bounded-cardinality metrics, structured logs, dashboards, SLOs and alerts.
+8. Add CI, end-to-end failure injection, 1,000 API-user and 1,000-device profiles, combined load, and recovery/soak tests.
+9. Integrate a client-facing UI after the backend contracts and security gates stabilize; document how the browser handles operator credentials and API errors.
 
-The roadmap is a plan, not a completion claim. Each item needs implementation evidence, real integration checks and a security review before its status changes.
+The roadmap is a plan, not a completion claim. The backend is not complete, and no frontend is integrated. Each item needs implementation evidence, real integration checks and a security review before its status changes.
 
 ### Tenant isolation increment (2026-11-17)
 

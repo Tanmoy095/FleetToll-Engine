@@ -1,6 +1,6 @@
 # FleetToll Engine high-level design
 
-**Status:** describes the current prototype as of 2026-11-17. PostgreSQL inbox/trip-state and distance-ledger components are implemented when `DATABASE_URL` is set. The internal calculator-to-aggregator call now uses gRPC; other planned components are not implemented.
+**Status:** describes the backend checkpoint as of 2026-12-10. PostgreSQL inbox/trip-state and distance-ledger components are implemented when `DATABASE_URL` is set. The internal calculator-to-aggregator call uses gRPC. Bounded retries and DLQ quarantine are implemented in code with unit coverage; real-broker verification is pending. Toll assessment, financial billing, reconciliation, observability, and frontend integration are not implemented.
 
 ## Business purpose
 
@@ -46,13 +46,19 @@ sequenceDiagram
   K->>C: Deliver record from one partition
   C->>C: Build topic:partition:offset event ID
   C->>DB: Transactionally read tenant inbox, lock tenant/OBU state, calculate, save result + next point
-  C->>A: AggregateDistance RPC (protobuf)
+  C->>A: AggregateDistance RPC (protobuf), up to 3 attempts
   A->>DB: Insert unique tenant/event ledger row
   A-->>C: gRPC success or typed status
-  C->>K: Synchronously commit record offset
+  alt aggregation succeeds
+    C->>K: Synchronously commit source offset
+  else decode/calculation/aggregation fails
+    C->>K: Publish original bytes/key + source coordinates to DLQ
+    K-->>C: Delivery result confirmed
+    C->>K: Commit source offset only after DLQ confirmation
+  end
 ```
 
-If aggregation returns an error, the consumer stops without committing the record. With PostgreSQL configured, replay returns the saved distance and the tenant-scoped unique aggregate ledger prevents duplicate totals after an ambiguous gRPC outcome. A malformed record or conflicting event ID can still block its partition because retry/DLQ and operator replay are not implemented.
+Aggregation gets at most three attempts with short bounded delays. After any decode, calculation or exhausted aggregation failure, the consumer publishes a copy to `KAFKA_DLQ_TOPIC` (`obudata.dlq` by default). It commits the source offset only after a successful delivery report; if publishing fails or times out, it stops without committing. The DLQ preserves the raw value and key plus source topic/partition/offset and error headers. This is at-least-once quarantine: a lost delivery acknowledgment can create duplicate DLQ records. Operators still need a safe inspection and redrive workflow; that is not implemented.
 
 ## Data ownership and consistency
 

@@ -1,6 +1,6 @@
 # Kafka telemetry producer security review
 
-Original review date: 2026-11-15. Status rechecked: 2026-11-17. Scope: receiver producer configuration, keyed record format and local Compose broker integration. This is not a complete Kafka penetration test.
+Original review date: 2026-11-15. Status rechecked: 2026-12-10. Scope: receiver producer configuration, keyed record format, consumer retry/quarantine code, and available local tests. This is not a complete Kafka penetration test; the new DLQ integration test has not run because no broker is available.
 
 ## Tested
 
@@ -39,18 +39,16 @@ The producer idempotence setting is not a broker authentication or business dedu
 
 Scope: `distance_calculator/consumer.go`, focused unit tests, and the tagged real-broker-to-loopback-aggregator test. This is a local adversarial review, not an external penetration test.
 
-### KAFKA-SEC-003 — poison event can block its Kafka partition
+### KAFKA-SEC-003 — poison event quarantine and broker access
 
-- Severity: Medium (availability)
+- Severity: Medium (residual recovery/availability risk)
 - Affected component: distance-calculator consumer.
-- Attack scenario: a writer with Kafka topic access publishes malformed JSON or an invalid coordinate. The consumer refuses to commit and exits; when restarted, it reads the same event and exits again, preventing later records in that partition from progressing.
-- Evidence: `processMessage` returns decode/calculation errors and `run` exits before `CommitMessage`; there is no DLQ or retry classification.
-- Reproduction: publish a record whose value is `{` to the subscribed topic and start the calculator; it exits with a decode error and leaves that offset uncommitted.
-- Root cause: fail-stop semantics were selected to avoid silently dropping a potentially billable event, before a durable DLQ/replay workflow exists.
-- Fix: pending a bounded retry and audited DLQ/replay design with durable event identity and operator alerts.
-- Regression test: `TestKafkaConsumerDoesNotCommitMalformedTelemetry` verifies no offset commit. Real poison-event broker recovery is pending.
-- Retest: unit test is included in the focused consumer suite; do not interpret as a DLQ or recovery test.
-- Remaining risk: partition-wide availability loss until operator intervention; a restart alone does not heal it.
+- Attack scenario: a writer with Kafka topic access publishes malformed JSON or causes an event to fail aggregation. Without a quarantine path, that record blocks its partition.
+- Current mitigation: three aggregation attempts with the same event ID, followed by copying the original key/value and source coordinates to a configured DLQ. The source offset advances only after the DLQ delivery event succeeds.
+- Regression tests: `TestKafkaConsumerQuarantinesMalformedRecordBeforeCommit`, `TestKafkaConsumerDoesNotCommitWhenDeadLetterPublishFails`, `TestKafkaConsumerRetriesAggregationWithStableEvent`, and `TestKafkaConsumerQuarantinesAfterBoundedAggregationRetries` pass in the focused unit suite.
+- Real-broker test: `TestKafkaConsumerPublishesMalformedTelemetryToDLQ` creates source/DLQ topics and checks bytes, key and source headers; it was not executed because Docker and a broker are unavailable in this environment.
+- Residual risk: no operator inspection/redrive tooling, alerting, DLQ retention/access policy, or real-broker evidence exists for this revision. A lost DLQ acknowledgment can create duplicate quarantine records; source coordinates support later deduplication.
+- Severity remains Medium until broker ACLs, operational recovery and real-broker tests are in place.
 
 ### KAFKA-SEC-004 — ambiguous gRPC outcome and replay safety
 
@@ -63,3 +61,5 @@ Scope: `distance_calculator/consumer.go`, focused unit tests, and the tagged rea
 - Mitigation: durable tenant-scoped inbox and event ledger make database effects idempotent; replay still remains at-least-once.
 - Regression evidence: PostgreSQL integration verifies replay and conflicting event IDs.
 - Remaining risk: volatile mode is not restart-safe, and no injected lost-response Kafka integration ran on the 2026-11-17 revision. End-to-end exactly-once is not claimed.
+
+The DLQ contains original GPS telemetry and OBU identifiers. Apply access control and retention at least as strict as the source topic; the local broker currently has neither ACLs nor encryption. Error and provenance headers are retained for investigation, so do not expose the DLQ to untrusted consumers.
