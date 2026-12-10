@@ -24,11 +24,15 @@ Latitude and longitude are angles, not planar distances. A one-degree longitude 
 
 ### Current limitation
 
-The calculation service has no trip expiry, late-event policy, or event-time ordering. Durable persistence and tenant-aware state are implemented in PostgreSQL mode; local in-memory state is still volatile. It assumes each incoming point is the next point for that tenant/OBU. Late-event ordering policy and state expiry are not implemented. Kafka broker authentication/ACLs, managed device identity, state bounds, credential lifecycle, and external penetration testing remain outstanding.
+The PostgreSQL calculator applies an event-time ordering policy and splits a trip after an idle gap over 30 minutes; see [Feature 12](features/12-postgres-trip-lifecycle.md). Those lifecycle guarantees are PostgreSQL-only: local in-memory mode remains volatile and does not expose durable trips. Kafka broker authentication/ACLs, managed device identity, state bounds, credential lifecycle, and external penetration testing remain outstanding.
 
 ## Internal protobuf/gRPC aggregation
 
 The current Kafka-to-aggregator call uses the versioned generated contract described in [Feature 08](features/08-protobuf-grpc-aggregator.md). Authenticated HTTP `/aggregate` and tenant-scoped `/invoice` remain for manual inspection. Review the feature guide before editing the wire schema; field numbers are compatibility identifiers. It also includes focused interview questions on error mapping, deadlines, idempotency and transport trade-offs.
+
+## Tenant fleet registry
+
+Feature 13 describes tenant-derived scoping, composite database keys, CRUD error behavior and the important separation between vehicle metadata and device credential provisioning: [tenant fleet registry](features/13-tenant-fleet-registry.md).
 
 # Testing and TDD
 

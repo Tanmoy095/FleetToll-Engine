@@ -124,6 +124,7 @@ func newHTTPHandler(svc Aggregator, tenantKeys tenantauth.Authenticator, service
 	mux.Handle("/invoice", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetInvoice(svc))))
 	mux.Handle("/invoice/events", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetInvoiceEvents(svc))))
 	mux.Handle("/trips", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetTrips(svc))))
+	mux.Handle("/vehicles", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleFleetVehicles(svc))))
 	mux.Handle("/api/telemetry", telemetryProxy())
 	mux.Handle("/assets/", dashboardAssets())
 	mux.HandleFunc("/", serveDashboard)
@@ -181,6 +182,104 @@ func handleGetTrips(svc Aggregator) http.HandlerFunc {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, trips)
+	}
+}
+
+type fleetVehicleService interface {
+	CreateVehicle(types.FleetVehicle) error
+	ListVehicles(int64, int) ([]types.FleetVehicle, error)
+	DeleteVehicle(int64, int) error
+}
+
+func handleFleetVehicles(svc Aggregator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := tenantauth.PrincipalFromContext(r.Context())
+		if !ok || principal.Role != tenantauth.RoleTenant {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant credential required"})
+			return
+		}
+		fleet, ok := svc.(fleetVehicleService)
+		if !ok {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "fleet registry unavailable"})
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			limit := 100
+			if raw := r.URL.Query().Get("limit"); raw != "" {
+				value, err := strconv.Atoi(raw)
+				if err != nil || value < 1 || value > 200 {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be between 1 and 200"})
+					return
+				}
+				limit = value
+			}
+			vehicles, err := fleet.ListVehicles(principal.TenantID, limit)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not retrieve fleet"})
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, vehicles)
+		case http.MethodPost:
+			if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+				writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			var input struct {
+				OBUID       int    `json:"obuID"`
+				DisplayName string `json:"displayName"`
+				VehicleType string `json:"vehicleType"`
+			}
+			if err := decoder.Decode(&input); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid fleet vehicle body"})
+				return
+			}
+			var trailing any
+			if decoder.Decode(&trailing) != io.EOF {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "body must contain one JSON object"})
+				return
+			}
+			input.DisplayName, input.VehicleType = strings.TrimSpace(input.DisplayName), strings.TrimSpace(input.VehicleType)
+			if input.OBUID <= 0 || input.DisplayName == "" || len(input.DisplayName) > 120 || input.VehicleType == "" || len(input.VehicleType) > 60 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "OBU ID, display name, and vehicle type are required"})
+				return
+			}
+			err := fleet.CreateVehicle(types.FleetVehicle{TenantID: principal.TenantID, OBUID: input.OBUID, DisplayName: input.DisplayName, VehicleType: input.VehicleType})
+			if errors.Is(err, ErrVehicleExists) {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "OBU ID is already registered"})
+				return
+			}
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not register vehicle"})
+				return
+			}
+			writeJSON(w, http.StatusCreated, map[string]string{"status": "registered"})
+		case http.MethodDelete:
+			values, ok := r.URL.Query()["obu"]
+			if !ok || len(values) != 1 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "exactly one OBU ID is required"})
+				return
+			}
+			obuID, err := strconv.Atoi(values[0])
+			if err != nil || obuID <= 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "OBU ID must be a positive integer"})
+				return
+			}
+			if err := fleet.DeleteVehicle(principal.TenantID, obuID); errors.Is(err, ErrVehicleNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "fleet vehicle not found"})
+				return
+			} else if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not remove vehicle"})
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			writeMethodNotAllowed(w, "GET, POST, DELETE")
+		}
 	}
 }
 

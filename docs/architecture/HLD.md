@@ -1,6 +1,6 @@
 # FleetToll Engine high-level design
 
-**Status:** backend and demo-client checkpoint as of 2026-12-10. PostgreSQL inbox, trip lifecycle and distance-ledger components are implemented when `DATABASE_URL` is set. The internal calculator-to-aggregator call uses gRPC. Bounded retries, signed DLQ provenance and preview/controlled redrive are implemented; real-broker redrive verification is pending. The embedded dashboard exercises authenticated telemetry ingestion, tenant invoice totals, recent distance events and trips. Toll assessment, financial billing, reconciliation and full production observability remain unimplemented.
+**Status:** backend and demo-client checkpoint as of 2026-12-10. PostgreSQL inbox, trip lifecycle, tenant fleet metadata registry and distance-ledger components are implemented when `DATABASE_URL` is set. The embedded dashboard exercises fleet metadata CRUD, authenticated telemetry ingestion, tenant invoice totals, recent distance events and trips. Device credential provisioning, toll assessment, financial billing, reconciliation and full production observability remain unimplemented.
 
 ## Business purpose
 
@@ -36,7 +36,7 @@ flowchart LR
 
 Tenant isolation and prototype bearer-token authentication are implemented in the telemetry, invoice and internal aggregation paths. A managed identity/auth service, credential rotation, TLS/mTLS, toll zones, a financial invoice ledger, reconciliation and tracing/metrics are not implemented. PostgreSQL stores telemetry inbox/baseline, trip lifecycle rows and aggregate distance events.
 
-The dashboard is embedded in the aggregator binary and served on the aggregator HTTP origin. Its narrow `/api/telemetry` reverse proxy forwards to the configured receiver `/telemetry` handler; the receiver validates the device bearer token and derives tenant identity. Invoice totals, recent events and trip history use tenant-authenticated API routes. Browser tokens stay in page memory and are not persisted. The displayed amount is the existing prototype `10 × distance` estimate, not a priced toll or financial invoice.
+The dashboard is embedded in the aggregator binary and served on the aggregator HTTP origin. Its narrow `/api/telemetry` reverse proxy forwards to the configured receiver `/telemetry` handler; the receiver validates the device bearer token and derives tenant identity. Invoice totals, recent events, trip history and fleet registry CRUD use tenant-authenticated API routes. Fleet registration is descriptive metadata only and does not provision credentials or change device OBU allowlists. Browser tokens stay in page memory and are not persisted. The displayed amount is the existing prototype `10 × distance` estimate, not a priced toll or financial invoice.
 
 ## Event workflow
 

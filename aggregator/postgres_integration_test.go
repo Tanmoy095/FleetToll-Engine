@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -244,5 +245,51 @@ func TestPostgresConfiguredTenantValidation(t *testing.T) {
 	}
 	if err := postgres.ValidateTenantIDs(ctx, pool, []int64{time.Now().UnixNano()}); err == nil {
 		t.Fatal("expected unprovisioned tenant to fail validation")
+	}
+}
+
+func TestPostgresFleetVehicleCRUDIsTenantScoped(t *testing.T) {
+	dsn := os.Getenv("DATABASE_TEST_URL")
+	if dsn == "" {
+		t.Skip("set DATABASE_TEST_URL to run against PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tenantID := time.Now().UnixNano()
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants (tenant_id, tenant_name) VALUES ($1,$2)`, tenantID, fmt.Sprintf("fleet-%d", tenantID)); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPostgresStore(pool)
+	obuID := int(tenantID % 1_000_000_000)
+	vehicle := types.FleetVehicle{TenantID: tenantID, OBUID: obuID, DisplayName: "Interview demo truck", VehicleType: "Heavy truck"}
+	if err := store.CreateVehicle(vehicle); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateVehicle(vehicle); !errors.Is(err, ErrVehicleExists) {
+		t.Fatalf("duplicate create error = %v, want ErrVehicleExists", err)
+	}
+	got, err := store.ListVehicles(tenantID, 10)
+	if err != nil || len(got) != 1 || got[0].DisplayName != vehicle.DisplayName {
+		t.Fatalf("tenant fleet = %+v, err=%v", got, err)
+	}
+	other, err := store.ListVehicles(types.LegacyTenantID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range other {
+		if row.OBUID == obuID {
+			t.Fatalf("vehicle leaked across tenants: %+v", row)
+		}
+	}
+	if err := store.DeleteVehicle(tenantID, obuID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteVehicle(tenantID, obuID); !errors.Is(err, ErrVehicleNotFound) {
+		t.Fatalf("missing delete error = %v, want ErrVehicleNotFound", err)
 	}
 }

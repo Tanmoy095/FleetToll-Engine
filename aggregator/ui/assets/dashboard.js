@@ -119,17 +119,54 @@
     }
   }
 
+  function renderFleet(vehicles) {
+    const body = $("fleetBody");
+    body.replaceChildren();
+    if (!vehicles.length) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 5;
+      cell.className = "empty-state";
+      cell.textContent = "No vehicles registered for this tenant.";
+      row.append(cell);
+      body.append(row);
+      return;
+    }
+    for (const vehicle of vehicles) {
+      const row = document.createElement("tr");
+      const obu = document.createElement("td"); obu.textContent = String(vehicle.obuID);
+      const name = document.createElement("td"); name.textContent = vehicle.displayName;
+      const type = document.createElement("td"); type.textContent = vehicle.vehicleType;
+      const created = document.createElement("td"); created.textContent = new Date(vehicle.createdAt).toLocaleDateString();
+      const actions = document.createElement("td");
+      const remove = document.createElement("button"); remove.className = "text-button"; remove.type = "button"; remove.textContent = "Remove";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm(`Remove ${vehicle.displayName} (OBU ${vehicle.obuID}) from this tenant fleet?`)) return;
+        try { await request(`/vehicles?obu=${encodeURIComponent(vehicle.obuID)}`, state.tenantToken, { method: "DELETE" }); await refreshFleet(); }
+        catch (error) { setMessage($("fleetMessage"), error.message, "error"); }
+      });
+      actions.append(remove); row.append(obu, name, type, created, actions); body.append(row);
+    }
+  }
+
+  async function refreshFleet() {
+    if (!state.tenantToken) return;
+    try { renderFleet(await request("/vehicles?limit=200", state.tenantToken)); }
+    catch (error) { setMessage($("fleetMessage"), error.message, "error"); }
+  }
+
   async function refreshDashboard() {
     if (!state.tenantToken || !state.obuId) return;
     $("ledgerObu").textContent = String(state.obuId);
     try {
-      const [invoice, events, trips] = await Promise.all([
+      const [invoice, events, trips, vehicles] = await Promise.all([
         request(`/invoice?obu=${encodeURIComponent(state.obuId)}`, state.tenantToken).catch((error) => {
           if (/invoice not found/i.test(error.message)) return null;
           throw error;
         }),
         request(`/invoice/events?obu=${encodeURIComponent(state.obuId)}&limit=25`, state.tenantToken),
         request(`/trips?obu=${encodeURIComponent(state.obuId)}&limit=10`, state.tenantToken),
+        request("/vehicles?limit=200", state.tenantToken),
       ]);
       if (invoice) {
         $("distanceValue").textContent = formatDistance(invoice.totalDistance);
@@ -137,6 +174,7 @@
       } else showNoInvoice();
       renderEvents(events);
       renderTrips(trips);
+      renderFleet(vehicles);
       $("pipelineStatus").className = "badge active";
       $("pipelineStatus").lastChild.textContent = " Ledger current";
       setMessage(connectMessage, "Workspace connected. Tenant data is scoped by your operator credential.", "success");
@@ -171,6 +209,19 @@
       sendButton.disabled = true;
       nextButton.disabled = true;
     }
+  });
+
+  $("fleetForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.tenantToken) { setMessage($("fleetMessage"), "Connect a tenant workspace first.", "error"); return; }
+    const obuID = Number($("fleetObu").value);
+    if (!Number.isSafeInteger(obuID) || obuID <= 0) { setMessage($("fleetMessage"), "Enter a positive OBU ID.", "error"); return; }
+    try {
+      await request("/vehicles", state.tenantToken, { method: "POST", body: JSON.stringify({ obuID, displayName: $("fleetName").value, vehicleType: $("fleetType").value }) });
+      $("fleetForm").reset();
+      setMessage($("fleetMessage"), "Vehicle registered for this tenant.", "success");
+      await refreshFleet();
+    } catch (error) { setMessage($("fleetMessage"), error.message, "error"); }
   });
 
   async function publishPoint() {
@@ -226,4 +277,5 @@
   });
   $("refreshButton").addEventListener("click", refreshDashboard);
   $("ledgerRefresh").addEventListener("click", refreshDashboard);
+  $("fleetRefresh").addEventListener("click", refreshFleet);
 })();

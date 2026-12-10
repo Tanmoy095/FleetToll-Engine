@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/Tanmoy095/FleetToll-Engine/types"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -110,4 +112,53 @@ func (s *PostgresStore) RecentTrips(tenantID int64, obuID, limit int) ([]types.T
 		return nil, fmt.Errorf("read recent trips: %w", err)
 	}
 	return trips, nil
+}
+
+func (s *PostgresStore) CreateVehicle(vehicle types.FleetVehicle) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := s.pool.Exec(ctx, `INSERT INTO fleet_vehicles (tenant_id, obu_id, display_name, vehicle_type) VALUES ($1,$2,$3,$4)`, vehicle.TenantID, vehicle.OBUID, vehicle.DisplayName, vehicle.VehicleType)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrVehicleExists
+		}
+		return fmt.Errorf("create fleet vehicle: %w", err)
+	}
+	return nil
+}
+
+func (s *PostgresStore) ListVehicles(tenantID int64, limit int) ([]types.FleetVehicle, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `SELECT tenant_id, obu_id, display_name, vehicle_type, created_at, updated_at FROM fleet_vehicles WHERE tenant_id=$1 ORDER BY obu_id LIMIT $2`, tenantID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list fleet vehicles: %w", err)
+	}
+	defer rows.Close()
+	vehicles := make([]types.FleetVehicle, 0)
+	for rows.Next() {
+		var vehicle types.FleetVehicle
+		if err := rows.Scan(&vehicle.TenantID, &vehicle.OBUID, &vehicle.DisplayName, &vehicle.VehicleType, &vehicle.CreatedAt, &vehicle.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan fleet vehicle: %w", err)
+		}
+		vehicles = append(vehicles, vehicle)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read fleet vehicles: %w", err)
+	}
+	return vehicles, nil
+}
+
+func (s *PostgresStore) DeleteVehicle(tenantID int64, obuID int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	command, err := s.pool.Exec(ctx, `DELETE FROM fleet_vehicles WHERE tenant_id=$1 AND obu_id=$2`, tenantID, obuID)
+	if err != nil {
+		return fmt.Errorf("delete fleet vehicle: %w", err)
+	}
+	if command.RowsAffected() == 0 {
+		return ErrVehicleNotFound
+	}
+	return nil
 }

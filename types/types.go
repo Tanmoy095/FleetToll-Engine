@@ -37,3 +37,12 @@ type Trip struct {
 	TotalDistanceKM float64    `json:"totalDistanceKm"`
 	EventCount      int64      `json:"eventCount"`
 }
+
+type FleetVehicle struct {
+	TenantID    int64     `json:"tenantID"`
+	OBUID       int       `json:"obuID"`
+	DisplayName string    `json:"displayName"`
+	VehicleType string    `json:"vehicleType"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}

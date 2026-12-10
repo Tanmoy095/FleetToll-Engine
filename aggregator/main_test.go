@@ -47,7 +47,7 @@ func TestTenantCanReadOwnDistanceEventHistory(t *testing.T) {
 
 func TestDashboardAssetsAreEmbeddedAndServed(t *testing.T) {
 	handler := newTestHTTPHandler(t, NewInvoiceAggregator(NewMemoryStore()))
-	for _, path := range []string{"/", "/assets/dashboard.css", "/assets/dashboard.js"} {
+	for _, path := range []string{"/", "/assets/dashboard.css", "/assets/dashboard-extras.css", "/assets/dashboard.js"} {
 		recorder := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		handler.ServeHTTP(recorder, req)
@@ -55,8 +55,8 @@ func TestDashboardAssetsAreEmbeddedAndServed(t *testing.T) {
 			t.Fatalf("GET %s status = %d, want 200", path, recorder.Code)
 		}
 		if path == "/" {
-			if !strings.Contains(recorder.Body.String(), "FleetToll") || recorder.Header().Get("Content-Security-Policy") == "" {
-				t.Fatal("dashboard response missing app title or content security policy")
+			if !strings.Contains(recorder.Body.String(), "FleetToll") || !strings.Contains(recorder.Body.String(), "Manage tenant vehicles") || recorder.Header().Get("Content-Security-Policy") == "" {
+				t.Fatal("dashboard response missing app title, fleet registry or content security policy")
 			}
 		}
 	}
@@ -81,6 +81,48 @@ func TestTenantTripHistoryRequiresTenantRoleAndBoundsLimit(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", response.Code, tc.wantStatus, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestFleetVehicleRegistryCRUDAndTenantIsolation(t *testing.T) {
+	svc := NewInvoiceAggregator(NewMemoryStore())
+	handler := newTestHTTPHandler(t, svc)
+	request := func(method, path, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	created := request(http.MethodPost, "/vehicles", testTenantToken, `{"obuID":42,"displayName":"Delivery van 12","vehicleType":"Van"}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", created.Code, created.Body.String())
+	}
+	duplicate := request(http.MethodPost, "/vehicles", testTenantToken, `{"obuID":42,"displayName":"Duplicate","vehicleType":"Van"}`)
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("duplicate status = %d, want 409", duplicate.Code)
+	}
+	var own []types.FleetVehicle
+	response := request(http.MethodGet, "/vehicles", testTenantToken, "")
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &own) != nil || len(own) != 1 || own[0].DisplayName != "Delivery van 12" {
+		t.Fatalf("own fleet status=%d vehicles=%+v", response.Code, own)
+	}
+	other := request(http.MethodGet, "/vehicles", "tenant-two-test-token-0123456789abcdef", "")
+	var otherFleet []types.FleetVehicle
+	if other.Code != http.StatusOK || json.Unmarshal(other.Body.Bytes(), &otherFleet) != nil || len(otherFleet) != 0 {
+		t.Fatalf("cross-tenant fleet status=%d vehicles=%+v", other.Code, otherFleet)
+	}
+	if denied := request(http.MethodPost, "/vehicles", testDeviceToken, `{"obuID":99,"displayName":"No","vehicleType":"Van"}`); denied.Code != http.StatusForbidden {
+		t.Fatalf("device create status = %d, want 403", denied.Code)
+	}
+	if removed := request(http.MethodDelete, "/vehicles?obu=42", testTenantToken, ""); removed.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d", removed.Code)
+	}
+	if missing := request(http.MethodDelete, "/vehicles?obu=42", testTenantToken, ""); missing.Code != http.StatusNotFound {
+		t.Fatalf("missing delete status = %d, want 404", missing.Code)
 	}
 }
 
@@ -502,6 +544,11 @@ func (failingStore) Recent(int64, int, int) ([]types.Distance, error) {
 func (failingStore) RecentTrips(int64, int, int) ([]types.Trip, error) {
 	return nil, errors.New("storage unavailable")
 }
+func (failingStore) CreateVehicle(types.FleetVehicle) error { return errors.New("storage unavailable") }
+func (failingStore) ListVehicles(int64, int) ([]types.FleetVehicle, error) {
+	return nil, errors.New("storage unavailable")
+}
+func (failingStore) DeleteVehicle(int64, int) error { return errors.New("storage unavailable") }
 
 func TestAggregatorHTTPAuthorizationAndTenantIsolation(t *testing.T) {
 	svc := NewInvoiceAggregator(NewMemoryStore())

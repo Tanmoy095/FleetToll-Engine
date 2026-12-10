@@ -4,14 +4,16 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/Tanmoy095/FleetToll-Engine/types"
 )
 
 type MemoryStore struct {
-	mu     sync.RWMutex
-	data   map[tenantOBU]float64
-	events map[tenantEvent]types.Distance
+	mu       sync.RWMutex
+	data     map[tenantOBU]float64
+	events   map[tenantEvent]types.Distance
+	vehicles map[tenantOBU]types.FleetVehicle
 }
 
 type tenantOBU struct {
@@ -26,8 +28,9 @@ type tenantEvent struct {
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		data:   make(map[tenantOBU]float64),
-		events: make(map[tenantEvent]types.Distance),
+		data:     make(map[tenantOBU]float64),
+		events:   make(map[tenantEvent]types.Distance),
+		vehicles: make(map[tenantOBU]types.FleetVehicle),
 	}
 }
 func (s *MemoryStore) Insert(distance types.Distance) error {
@@ -86,4 +89,44 @@ func (s *MemoryStore) RecentTrips(_ int64, _ int, limit int) ([]types.Trip, erro
 		return nil, fmt.Errorf("trip limit must be between 1 and 100")
 	}
 	return []types.Trip{}, nil
+}
+
+func (s *MemoryStore) CreateVehicle(vehicle types.FleetVehicle) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := tenantOBU{tenantID: vehicle.TenantID, obuID: vehicle.OBUID}
+	if _, exists := s.vehicles[key]; exists {
+		return ErrVehicleExists
+	}
+	now := time.Now().UTC()
+	vehicle.CreatedAt, vehicle.UpdatedAt = now, now
+	s.vehicles[key] = vehicle
+	return nil
+}
+
+func (s *MemoryStore) ListVehicles(tenantID int64, limit int) ([]types.FleetVehicle, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	vehicles := make([]types.FleetVehicle, 0)
+	for key, vehicle := range s.vehicles {
+		if key.tenantID == tenantID {
+			vehicles = append(vehicles, vehicle)
+		}
+	}
+	sort.Slice(vehicles, func(a, b int) bool { return vehicles[a].OBUID < vehicles[b].OBUID })
+	if len(vehicles) > limit {
+		vehicles = vehicles[:limit]
+	}
+	return vehicles, nil
+}
+
+func (s *MemoryStore) DeleteVehicle(tenantID int64, obuID int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := tenantOBU{tenantID: tenantID, obuID: obuID}
+	if _, exists := s.vehicles[key]; !exists {
+		return ErrVehicleNotFound
+	}
+	delete(s.vehicles, key)
+	return nil
 }

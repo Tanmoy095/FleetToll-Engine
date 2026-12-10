@@ -24,7 +24,10 @@ This index describes what each documentation area covers. Current implementation
 - [Signed Kafka DLQ inspection and controlled redrive](architecture/decisions/ADR-025-signed-dlq-redrive.md)
 - [Embedded client dashboard and API boundary](architecture/decisions/ADR-026-client-dashboard-api-boundary.md)
 - [PostgreSQL event-time trip lifecycle](architecture/decisions/ADR-027-postgres-trip-lifecycle.md)
+- [Tenant-scoped fleet registry](architecture/decisions/ADR-028-tenant-fleet-registry.md)
 - [Data receiver setup and telemetry contract](../data_receiver/Readme.md)
+
+Current fleet registry behavior, tradeoffs and verification: [Feature 13](learning/features/13-tenant-fleet-registry.md).
 
 ## Learning and assignments
 

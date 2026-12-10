@@ -86,7 +86,20 @@
           <div class="table-wrap"><table><thead><tr><th>TRIP</th><th>STATUS</th><th>STARTED</th><th>LAST POINT</th><th>DISTANCE</th><th>POINTS</th></tr></thead><tbody id="tripsBody"><tr><td colspan="6" class="empty-state">Connect your workspace to load trips.</td></tr></tbody></table></div>
         </section>
 
-        <footer class="page-footer"><span>FleetToll Engine</span><span>Telemetry → Kafka → distance calculation → tenant ledger</span><span class="footer-version">INTERVIEW DEMO</span></footer>
+        <section class="panel fleet-panel" id="fleet">
+          <div class="panel-heading"><div><p class="eyebrow">FLEET REGISTRY</p><h2>Manage tenant vehicles</h2></div><button id="fleetRefresh" class="text-button">Refresh <span>↻</span></button></div>
+          <p class="muted">Register vehicles owned by this tenant. Device credentials and OBU authorization remain configured separately.</p>
+          <form id="fleetForm" class="fleet-form">
+            <label>OBU ID<input id="fleetObu" type="number" min="1" required /></label>
+            <label>Display name<input id="fleetName" maxlength="120" placeholder="Delivery van 12" required /></label>
+            <label>Vehicle type<input id="fleetType" maxlength="60" placeholder="Van" required /></label>
+            <button class="button primary" type="submit">Register vehicle <span>＋</span></button>
+          </form>
+          <div id="fleetMessage" class="form-message" role="status"></div>
+          <div class="table-wrap"><table><thead><tr><th>OBU</th><th>VEHICLE</th><th>TYPE</th><th>REGISTERED</th><th></th></tr></thead><tbody id="fleetBody"><tr><td colspan="5" class="empty-state">Connect your workspace to load fleet vehicles.</td></tr></tbody></table></div>
+        </section>
+
+        <footer class="page-footer"><span>FleetToll Engine</span><span>Fleet registry · telemetry · trips · distance ledger</span><span class="footer-version">INTERVIEW DEMO</span></footer>
       </main>
     </div>
   </body>

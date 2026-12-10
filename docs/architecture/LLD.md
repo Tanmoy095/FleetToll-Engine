@@ -1,16 +1,16 @@
 # FleetToll Engine low-level design
 
-**Status:** documents the current Go implementation as of 2026-12-10, including prototype bearer authentication, tenant-scoped PostgreSQL persistence, event-time trip lifecycle, bounded Kafka retries, signed DLQ inspection/redrive, and an embedded dashboard backed by authenticated telemetry, invoice, event-history and trip-history endpoints.
+**Status:** documents the current Go implementation as of 2026-12-10, including prototype bearer authentication, tenant-scoped PostgreSQL persistence, event-time trip lifecycle, fleet metadata CRUD, bounded Kafka retries, signed DLQ inspection/redrive, and an embedded dashboard.
 
 ## Package map
 
 | Package/path | Important types | Role |
 |---|---|---|
-| `types` | `OBUData`, `Distance`, `Invoice` | JSON contracts shared by current services |
+| `types` | `OBUData`, `Distance`, `Invoice`, `FleetVehicle` | JSON contracts shared by current services |
 | `data_receiver` | `DataReceiver`, `DataProducer`, `KafkaProducer` | Decode and validate WebSocket frames; publish telemetry |
 | `distance_calculator` | `CalculatorServicer`, `CalculatorService`, `PostgresCalculator`, `kafkaConsumer`, `kafkaMessageReader` | Calculate distance, persist trip baseline and inbox when configured, poll/commit Kafka |
 | `distance_calculator/client` | `GRPCClient` | Send tenant-qualified distance through authenticated protobuf/gRPC |
-| `aggregator` | `Aggregator`, `InvoiceAggregator`, `MemoryStore`, `PostgresStore` | Validate business input, idempotently persist totals, serve invoice queries |
+| `aggregator` | `Aggregator`, `InvoiceAggregator`, `MemoryStore`, `PostgresStore` | Validate and persist distance totals, serve invoice/history/trip/fleet APIs |
 
 The module path is `github.com/Tanmoy095/FleetToll-Engine`. The application uses composition and small interfaces at the receiver producer and Kafka consumer seams so unit tests can verify behavior without replacing real infrastructure integration tests.
 
@@ -25,6 +25,8 @@ Telemetry event:
 Internal distance event carries `tenantID`, `eventID`, `value`, `obuID` and `unix`; gRPC is the calculator path. `/aggregate` accepts the same strict JSON shape behind the shared service bearer token. Telemetry frames omit tenant identity: the receiver sets it from the device credential.
 
 Invoice query: `GET /invoice?obu=12345` returns `obuID`, `totalDistance`, and `totalAmount`. Distance events include Kafka identity for replay safety. Tenant IDs are assigned from configured bearer credentials; a managed device identity service and telemetry schema version are still absent. Invoices lack currency and financial-ledger semantics. These are prototype contracts, not finalized public APIs.
+
+Fleet registry: `GET /vehicles?limit=100`, `POST /vehicles` with `obuID`, `displayName`, `vehicleType`, and `DELETE /vehicles?obu=12345`. The tenant ID is taken from the authenticated operator principal. Migration 004 uses `(tenant_id, obu_id)` as the primary key. Registration does not provision a device credential or mutate the static device OBU allowlist.
 
 ## Receiver implementation
 
@@ -81,9 +83,9 @@ Current edge behavior:
 - `processed_telemetry` is keyed by tenant/event ID, storing its calculated distance and (for new rows) trip ID.
 - `aggregated_distance_events` initially keyed by event ID, storing the distance ledger row.
 - `trips` stores event-time start/last/end timestamps, active/completed state, distance and event count. A partial unique index allows one active trip per tenant/OBU.
-- Migration 001 creates global keys; migration 002 adds tenant scope and tenant-first indexes; migration 003 adds trip lifecycle tables and links.
+- Migration 001 creates global keys; migration 002 adds tenant scope and tenant-first indexes; migration 003 adds trip lifecycle tables and links; migration 004 adds tenant-scoped fleet metadata.
 
-The two services share this schema in the local demo. Migration 002 adds a tenant registry, backfills existing rows into tenant 1, changes primary keys to `(tenant_id, obu_id)` or `(tenant_id, event_id)`, and adds tenant-first indexes. Migration 003 treats a gap over 30 minutes in Kafka event time as a new trip: it completes the prior trip, creates a zero-distance baseline and updates state in one transaction. Older events are rejected without moving the baseline. Completion is lazy when a later point exposes the gap; there is no timer worker. Legacy rows lack trustworthy source timestamps, so migration creates approximate active trip timestamps and uses ordering sentinel `1`. There is no retention policy, partitioning, financial amount column or immutable invoice record.
+The two services share this schema in the local demo. Migration 002 adds a tenant registry, backfills existing rows into tenant 1, changes primary keys to `(tenant_id, obu_id)` or `(tenant_id, event_id)`, and adds tenant-first indexes. Migration 003 adds the event-time trip lifecycle. Migration 004 creates a tenant-owned vehicle metadata table keyed by `(tenant_id, obu_id)`. Vehicle rows do not authorize devices. Older telemetry baselines lack trustworthy source timestamps, so migration 003 creates approximate active trip timestamps and uses ordering sentinel `1`. There is no retention policy, partitioning, financial amount column or immutable invoice record.
 
 - `tenants` and tenant-scoped `fleets`/`vehicles`, with unique constraints matching business identity.
 - Durable `telemetry_events`/inbox identity so replay can be detected.
