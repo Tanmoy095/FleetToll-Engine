@@ -1,5 +1,7 @@
 # FleetToll Engine
 
+**Start here:** [User manual](docs/USER_MANUAL.md) · [Architecture](docs/architecture/HLD.md) · [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md)
+
 FleetToll Engine is a Go portfolio project for tenant-scoped fleet telemetry and prototype toll assessment. It validates GPS points, buffers them through Kafka, calculates trip distance, and uses PostGIS to assess zone charges from event-time tariffs.
 
 I am developing FleetToll to explore a practical logistics and fleet-finance problem: operators need a consistent, auditable way to turn noisy vehicle telemetry into distance and toll assessments. Duplicate events, service restarts, and network failures can otherwise lose or overstate business records. PostgreSQL and Kafka provide replay-safe event handling; tolling rules remain a prototype rather than a production billing platform.
@@ -139,6 +141,8 @@ Each service process must receive the required environment variables; export the
 The `FLEETTOLL_TENANT_API_KEYS` JSON supports `device` credentials with an explicit `obu_ids` allowlist and `tenant` credentials for invoice reads. In PostgreSQL mode the configured tenant IDs must already exist in `tenants`; migration seeds tenant 1 as `legacy-local`. Provision additional tenants with an authorized operational process (currently manual SQL). Send the device token as `Authorization: Bearer ...` during the WebSocket handshake. The client frame must not include `tenantID`; the receiver assigns it from the credential.
 
 The frontend accepts one device token and one tenant token from the configured credential set. It keeps them in page memory and clears the password fields after connection. Browser calls stay same-origin to the frontend server, which proxies an explicit API allowlist; the backend's telemetry route forwards the device-authenticated request to the receiver. Tenant reads cover `/invoice`, `/invoice/events`, `/trips`, `/vehicles`, `/toll-zones` and `/toll-assessments`. Event and trip lists are bounded. This demo frontend does not replace a production identity/session system. Financial invoices, reconciliation, device provisioning and DLQ operator administration are not implemented as browser features.
+
+The [user manual](docs/USER_MANUAL.md) explains the business problem, dashboard workflow, backend-to-UI capability map, data interpretation, and operational boundaries. All tenant-facing HTTP API operations currently implemented by the backend are available through the dashboard. Internal gRPC aggregation and audited Kafka DLQ inspection/redrive remain service/operator workflows and are not exposed through tenant browser credentials.
 
 Example telemetry frame:
 

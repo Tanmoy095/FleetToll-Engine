@@ -26,7 +26,7 @@ Browser requests remain same-origin to the frontend server. The proxy forwards t
 - Browser code stays outside the backend binary and Go package graph.
 - The Node proxy adds one local HTTP hop. It has explicit routes and method rules; adding a backend API requires a deliberate proxy allowlist change.
 - The frontend server is a local demo server, not a production reverse proxy. Production deployment should use a hardened static host/gateway or serve built assets independently with a reviewed routing policy.
-- No financial invoice, reconciliation, device-provisioning or DLQ administration screen exists because those backend/user workflows are not implemented.
+- Every tenant-facing aggregator HTTP operation has a corresponding dashboard action. Financial invoice issuance, reconciliation and device provisioning are not implemented as backend product workflows. Kafka DLQ preview/redrive exists as a privileged CLI workflow with signed provenance checks and an audit file; it remains outside the tenant UI because it needs a separate operator identity and audit model. gRPC aggregation and `POST /aggregate` remain internal service interfaces.
 
 ## Security considerations
 

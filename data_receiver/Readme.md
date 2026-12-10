@@ -1,6 +1,6 @@
 # Data receiver
 
-The receiver accepts vehicle telemetry over WebSocket and authenticated HTTP, then publishes validated events to Kafka. It listens on port `30000` at `/ws` and `POST /telemetry`. The HTTP route is exposed to the embedded dashboard through the aggregator's fixed same-origin `/api/telemetry` proxy.
+The receiver accepts vehicle telemetry over WebSocket and authenticated HTTP, then publishes validated events to Kafka. It listens on port `30000` at `/ws` and `POST /telemetry`. The standalone dashboard in `frontend/` submits through its same-origin proxy to the aggregator's fixed `/api/telemetry` route, which forwards to the receiver.
 
 Both ingestion paths require an `Authorization: Bearer <device-token>` configured in `FLEETTOLL_TENANT_API_KEYS`. The token determines the tenant; the request body cannot select one. Both paths enforce the credential's OBU allowlist and latitude/longitude bounds. HTTP requires `Content-Type: application/json`, accepts only `obuID`, `lat`, and `long`, caps the payload at 4 KiB, and returns `202 Accepted` only after Kafka confirms delivery. The tenant credential is used separately by the dashboard for invoice and distance-event reads.
 

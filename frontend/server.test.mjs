@@ -78,6 +78,34 @@ it("keeps telemetry on its dedicated backend proxy and rejects unlisted APIs", a
   assert.equal(wrongMethod.status, 405);
 });
 
+it("exposes each tenant-facing backend operation through the UI proxy", async () => {
+  const operations = [
+    ["GET", "/api/invoice?obu=12", "/invoice?obu=12"],
+    ["GET", "/api/invoice/events?obu=12", "/invoice/events?obu=12"],
+    ["GET", "/api/trips?obu=12", "/trips?obu=12"],
+    ["GET", "/api/vehicles", "/vehicles"],
+    ["POST", "/api/vehicles", "/vehicles"],
+    ["DELETE", "/api/vehicles?obu=12", "/vehicles?obu=12"],
+    ["GET", "/api/toll-zones", "/toll-zones"],
+    ["POST", "/api/toll-zones", "/toll-zones"],
+    ["POST", "/api/toll-tariffs", "/toll-tariffs"],
+    ["GET", "/api/toll-assessments?obu=12", "/toll-assessments?obu=12"],
+  ];
+
+  for (const [method, path, expectedURL] of operations) {
+    const response = await fetch(`${frontendURL}${path}`, {
+      method,
+      headers: { Authorization: "Bearer tenant-sample", ...(method === "POST" ? { "Content-Type": "application/json" } : {}) },
+      ...(method === "POST" ? { body: "{}" } : {}),
+    });
+    const result = await response.json();
+    assert.equal(response.status, 200, `${method} ${path} should be proxied`);
+    assert.equal(result.method, method);
+    assert.equal(result.url, expectedURL);
+    assert.equal(result.authorization, "Bearer tenant-sample");
+  }
+});
+
 it("rejects path traversal and does not expose non-frontend files", async () => {
   const traversal = await fetch(`${frontendURL}/%2e%2e/README.md`);
   assert.ok(traversal.status === 400 || traversal.status === 404);

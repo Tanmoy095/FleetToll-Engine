@@ -5,6 +5,7 @@ This index describes what each documentation area covers. Current implementation
 ## Start here
 
 - [Project overview, setup, configuration, verification, status and roadmap](../README.md)
+- [User manual: problem, dashboard workflows, feature map and troubleshooting](USER_MANUAL.md)
 - [Implementation roadmap and latest verification gates](IMPLEMENTATION_ROADMAP.md)
 - [High-level architecture](architecture/HLD.md)
 - [Low-level design and current contracts](architecture/LLD.md)
