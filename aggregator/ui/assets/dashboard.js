@@ -149,6 +149,48 @@
     }
   }
 
+  function renderZones(zones) {
+    const body = $("zonesBody");
+    const select = $("tariffZone");
+    body.replaceChildren();
+    select.replaceChildren();
+    const placeholder = document.createElement("option"); placeholder.value = ""; placeholder.textContent = zones.length ? "Select a toll zone" : "No toll zones"; select.append(placeholder);
+    for (const zone of zones) {
+      const option = document.createElement("option"); option.value = String(zone.zoneID); option.textContent = `#${zone.zoneID} · ${zone.name}`; select.append(option);
+      const row = document.createElement("tr");
+      const name = document.createElement("td"); name.textContent = zone.name;
+      const rate = document.createElement("td"); rate.textContent = zone.currency ? `${zone.currency} ${formatMinorAmount(zone.amountMinor, zone.currency)} / ${zone.vehicleType}` : "No active default tariff";
+      const geometry = document.createElement("td"); geometry.textContent = zone.geometry?.type || "Polygon";
+      row.append(name, rate, geometry); body.append(row);
+    }
+    if (!zones.length) {
+      const row = document.createElement("tr"); const cell = document.createElement("td"); cell.colSpan = 3; cell.className = "empty-state"; cell.textContent = "No toll zones configured for this tenant."; row.append(cell); body.append(row);
+    }
+  }
+
+  function formatMinorAmount(amountMinor, currency) {
+    const formatter = new Intl.NumberFormat(undefined, { style: "currency", currency, currencyDisplay: "code" });
+    const digits = formatter.resolvedOptions().maximumFractionDigits;
+    return formatter.format(Number(amountMinor || 0) / (10 ** digits));
+  }
+
+  function renderAssessments(items) {
+    const body = $("assessmentsBody"); body.replaceChildren();
+    $("tollCount").textContent = String(items.length);
+    if (!items.length) {
+      const row = document.createElement("tr"); const cell = document.createElement("td"); cell.colSpan = 5; cell.className = "empty-state"; cell.textContent = "No toll charges recorded for this OBU."; row.append(cell); body.append(row); return;
+    }
+    for (const item of items) {
+      const row = document.createElement("tr");
+      const event = document.createElement("td"); event.className = "event-id"; event.textContent = shortEventId(item.eventID);
+      const zone = document.createElement("td"); zone.textContent = item.zoneName;
+      const time = document.createElement("td"); time.textContent = new Date(Number(item.eventUnix) / 1e6).toLocaleString();
+      const amount = document.createElement("td"); amount.className = "distance-cell"; amount.textContent = formatMinorAmount(item.amountMinor, item.currency);
+      const tariff = document.createElement("td"); tariff.textContent = `#${item.tariffID}`;
+      row.append(event, zone, time, amount, tariff); body.append(row);
+    }
+  }
+
   async function refreshFleet() {
     if (!state.tenantToken) return;
     try { renderFleet(await request("/vehicles?limit=200", state.tenantToken)); }
@@ -159,7 +201,7 @@
     if (!state.tenantToken || !state.obuId) return;
     $("ledgerObu").textContent = String(state.obuId);
     try {
-      const [invoice, events, trips, vehicles] = await Promise.all([
+      const [invoice, events, trips, vehicles, zones, assessments] = await Promise.all([
         request(`/invoice?obu=${encodeURIComponent(state.obuId)}`, state.tenantToken).catch((error) => {
           if (/invoice not found/i.test(error.message)) return null;
           throw error;
@@ -167,6 +209,8 @@
         request(`/invoice/events?obu=${encodeURIComponent(state.obuId)}&limit=25`, state.tenantToken),
         request(`/trips?obu=${encodeURIComponent(state.obuId)}&limit=10`, state.tenantToken),
         request("/vehicles?limit=200", state.tenantToken),
+        request("/toll-zones", state.tenantToken),
+        request(`/toll-assessments?obu=${encodeURIComponent(state.obuId)}&limit=25`, state.tenantToken),
       ]);
       if (invoice) {
         $("distanceValue").textContent = formatDistance(invoice.totalDistance);
@@ -175,6 +219,8 @@
       renderEvents(events);
       renderTrips(trips);
       renderFleet(vehicles);
+      renderZones(zones);
+      renderAssessments(assessments);
       $("pipelineStatus").className = "badge active";
       $("pipelineStatus").lastChild.textContent = " Ledger current";
       setMessage(connectMessage, "Workspace connected. Tenant data is scoped by your operator credential.", "success");
@@ -222,6 +268,35 @@
       setMessage($("fleetMessage"), "Vehicle registered for this tenant.", "success");
       await refreshFleet();
     } catch (error) { setMessage($("fleetMessage"), error.message, "error"); }
+  });
+
+  $("zoneForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.tenantToken) { setMessage($("tollMessage"), "Connect a tenant workspace first.", "error"); return; }
+    let geometry;
+    try { geometry = JSON.parse($("zoneGeometry").value); } catch { setMessage($("tollMessage"), "Enter valid GeoJSON geometry.", "error"); return; }
+    const amountMinor = Number($("zoneAmount").value);
+    if (!Number.isSafeInteger(amountMinor) || amountMinor < 0) { setMessage($("tollMessage"), "Amount must be a non-negative integer in minor units.", "error"); return; }
+    try {
+      const created = await request("/toll-zones", state.tenantToken, { method: "POST", body: JSON.stringify({ name: $("zoneName").value, geometry, vehicleType: $("zoneVehicleType").value, amountMinor, currency: $("zoneCurrency").value }) });
+      setMessage($("tollMessage"), `Toll zone #${created.zoneID} created.`, "success");
+      $("zoneForm").reset();
+      await refreshDashboard();
+    } catch (error) { setMessage($("tollMessage"), error.message, "error"); }
+  });
+
+  $("tariffForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.tenantToken) { setMessage($("tollMessage"), "Connect a tenant workspace first.", "error"); return; }
+    const amountMinor = Number($("tariffAmount").value);
+    const zoneID = Number($("tariffZone").value);
+    const effectiveFrom = new Date($("tariffEffectiveFrom").value);
+    if (!Number.isSafeInteger(amountMinor) || amountMinor < 0 || !Number.isSafeInteger(zoneID) || zoneID <= 0 || Number.isNaN(effectiveFrom.valueOf())) { setMessage($("tollMessage"), "Enter a zone, non-negative integer amount, and effective date.", "error"); return; }
+    try {
+      await request("/toll-tariffs", state.tenantToken, { method: "POST", body: JSON.stringify({ zoneID, vehicleType: $("tariffVehicleType").value, amountMinor, currency: $("tariffCurrency").value, effectiveFrom: effectiveFrom.toISOString() }) });
+      setMessage($("tollMessage"), "Tariff scheduled. New matching telemetry uses it from the effective time.", "success");
+      await refreshDashboard();
+    } catch (error) { setMessage($("tollMessage"), error.message, "error"); }
   });
 
   async function publishPoint() {
@@ -278,4 +353,5 @@
   $("refreshButton").addEventListener("click", refreshDashboard);
   $("ledgerRefresh").addEventListener("click", refreshDashboard);
   $("fleetRefresh").addEventListener("click", refreshFleet);
+  $("tollRefresh").addEventListener("click", refreshDashboard);
 })();

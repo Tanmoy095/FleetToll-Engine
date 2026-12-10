@@ -21,6 +21,7 @@
           <a class="nav-link active" href="#overview"><span class="nav-icon">◫</span> Overview</a>
           <a class="nav-link" href="#telemetry"><span class="nav-icon">⌁</span> Live telemetry</a>
           <a class="nav-link" href="#ledger"><span class="nav-icon">▤</span> Distance ledger</a>
+          <a class="nav-link" href="#tolling"><span class="nav-icon">⌖</span> Tolling</a>
         </nav>
         <div class="sidebar-bottom">
           <div class="environment"><span class="pulse"></span><span><b>LOCAL DEMO</b><small>Connected services</small></span></div>
@@ -58,6 +59,7 @@
           <article class="metric-card panel"><div class="metric-top"><span>Prototype estimate</span><span class="metric-icon amber">৳</span></div><div class="metric-value"><strong id="amountValue">—</strong><span>units</span></div><div class="metric-foot"><span class="metric-caption">10 units per kilometer · demo rule</span></div></article>
           <article class="metric-card panel"><div class="metric-top"><span>Recent events</span><span class="metric-icon green">⌁</span></div><div class="metric-value"><strong id="eventCount">—</strong><span>records</span></div><div class="metric-foot"><span class="metric-caption">Latest entries for selected OBU</span></div></article>
           <article class="metric-card panel"><div class="metric-top"><span>Active trips</span><span class="metric-icon violet">◷</span></div><div class="metric-value"><strong id="activeTripCount">—</strong><span>open</span></div><div class="metric-foot"><span class="metric-caption">Completed after an idle event-time gap</span></div></article>
+          <article class="metric-card panel"><div class="metric-top"><span>Toll assessments</span><span class="metric-icon amber">৳</span></div><div class="metric-value"><strong id="tollCount">—</strong><span>charges</span></div><div class="metric-foot"><span class="metric-caption">Matched against event-time tariffs</span></div></article>
         </section>
 
         <section class="content-grid">
@@ -97,6 +99,34 @@
           </form>
           <div id="fleetMessage" class="form-message" role="status"></div>
           <div class="table-wrap"><table><thead><tr><th>OBU</th><th>VEHICLE</th><th>TYPE</th><th>REGISTERED</th><th></th></tr></thead><tbody id="fleetBody"><tr><td colspan="5" class="empty-state">Connect your workspace to load fleet vehicles.</td></tr></tbody></table></div>
+        </section>
+
+        <section class="panel toll-panel" id="tolling">
+          <div class="panel-heading"><div><p class="eyebrow">TOLLING CONFIGURATION</p><h2>Geofences and tariffs</h2></div><button id="tollRefresh" class="text-button">Refresh <span>↻</span></button></div>
+          <p class="muted">Zones use PostGIS polygons in WGS84. Telemetry points covered by a zone receive the tariff effective at the event timestamp. Boundary points count as inside.</p>
+          <form id="zoneForm" class="zone-form">
+            <label>Zone name<input id="zoneName" maxlength="120" placeholder="Dhaka bridge approach" required /></label>
+            <label>Initial amount (minor units)<input id="zoneAmount" type="number" min="0" value="500" required /></label>
+            <label>Currency<input id="zoneCurrency" maxlength="3" value="BDT" required /></label>
+            <label>Vehicle class<input id="zoneVehicleType" maxlength="40" value="*" /><small>Use * as the default class</small></label>
+            <label class="geojson-field">GeoJSON Polygon or MultiPolygon<textarea id="zoneGeometry" rows="4" spellcheck="false" required>{"type":"Polygon","coordinates":[[[90.4,23.77],[90.42,23.77],[90.42,23.79],[90.4,23.79],[90.4,23.77]]]}</textarea></label>
+            <button class="button primary" type="submit">Create toll zone <span>＋</span></button>
+          </form>
+          <form id="tariffForm" class="tariff-form">
+            <label>Zone<select id="tariffZone" required><option value="">Load zones first</option></select></label>
+            <label>Vehicle class<input id="tariffVehicleType" maxlength="40" value="*" /></label>
+            <label>Amount (minor units)<input id="tariffAmount" type="number" min="0" required /></label>
+            <label>Currency<input id="tariffCurrency" maxlength="3" value="BDT" required /></label>
+            <label>Effective from<input id="tariffEffectiveFrom" type="datetime-local" required /></label>
+            <button class="button secondary" type="submit">Schedule tariff</button>
+          </form>
+          <div id="tollMessage" class="form-message" role="status"></div>
+          <div class="table-wrap"><table><thead><tr><th>ZONE</th><th>DEFAULT RATE</th><th>GEOMETRY</th></tr></thead><tbody id="zonesBody"><tr><td colspan="3" class="empty-state">Connect a PostgreSQL workspace to load toll zones.</td></tr></tbody></table></div>
+        </section>
+
+        <section class="panel toll-panel">
+          <div class="panel-heading"><div><p class="eyebrow">ASSESSMENT LEDGER</p><h2>Recent toll charges</h2></div><span class="ledger-meta-note">Generated from accepted telemetry</span></div>
+          <div class="table-wrap"><table><thead><tr><th>EVENT</th><th>ZONE</th><th>TIME</th><th>CHARGE</th><th>TARIFF</th></tr></thead><tbody id="assessmentsBody"><tr><td colspan="5" class="empty-state">Toll assessments appear when a telemetry point falls inside a configured zone.</td></tr></tbody></table></div>
         </section>
 
         <footer class="page-footer"><span>FleetToll Engine</span><span>Fleet registry · telemetry · trips · distance ledger</span><span class="footer-version">INTERVIEW DEMO</span></footer>
