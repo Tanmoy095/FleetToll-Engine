@@ -17,6 +17,8 @@ message AggregateDistanceRequest {
   double distance_km = 3;
   int64 event_unix_nano = 4;
   int64 tenant_id = 5;
+  double latitude = 6;
+  double longitude = 7;
 }
 
 message AggregateDistanceResponse {

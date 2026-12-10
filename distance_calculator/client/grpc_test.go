@@ -40,12 +40,12 @@ func TestGRPCClientSendsTypedDistanceAndHonorsContext(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 
-	want := types.Distance{TenantID: types.LegacyTenantID, EventID: "obudata:2:8", OBUID: 17, Value: 12.75, Unix: 1700000000000000000}
+	want := types.Distance{TenantID: types.LegacyTenantID, EventID: "obudata:2:8", OBUID: 17, Value: 12.75, Unix: 1700000000000000000, Latitude: 23.7806, Longitude: 90.4074}
 	if err := client.AggregateInvoiceContext(ctx, want); err != nil {
 		t.Fatalf("AggregateInvoiceContext() error = %v", err)
 	}
 	got := <-service.got
-	if got.GetEventId() != want.EventID || got.GetObuId() != int64(want.OBUID) || got.GetDistanceKm() != want.Value || got.GetEventUnixNano() != want.Unix || got.GetTenantId() != want.TenantID {
+	if got.GetEventId() != want.EventID || got.GetObuId() != int64(want.OBUID) || got.GetDistanceKm() != want.Value || got.GetEventUnixNano() != want.Unix || got.GetTenantId() != want.TenantID || got.GetLatitude() != want.Latitude || got.GetLongitude() != want.Longitude {
 		t.Fatalf("RPC request = %+v, want %+v", got, want)
 	}
 }

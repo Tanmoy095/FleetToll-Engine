@@ -312,6 +312,9 @@ func TestKafkaConsumerUsesStableSourceTimestampForReplay(t *testing.T) {
 	if got := aggregator.requests[0].Unix; got != sourceTime.UnixNano() {
 		t.Fatalf("event timestamp = %d, want Kafka source timestamp %d", got, sourceTime.UnixNano())
 	}
+	if aggregator.requests[0].Latitude != 0 || aggregator.requests[0].Longitude != 1 {
+		t.Fatalf("location was not forwarded to aggregator: %+v", aggregator.requests[0])
+	}
 }
 
 func TestKafkaConsumerRestoresSignedRedriveIdentityAndTimestamp(t *testing.T) {

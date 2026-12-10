@@ -43,6 +43,7 @@ func (c *GRPCClient) AggregateInvoiceContext(ctx context.Context, distance types
 	ctx = tenantauth.WithServiceToken(ctx, c.token)
 	_, err := c.client.AggregateDistance(ctx, &fleettollv1.AggregateDistanceRequest{
 		TenantId: distance.TenantID, EventId: distance.EventID, ObuId: int64(distance.OBUID), DistanceKm: distance.Value, EventUnixNano: distance.Unix,
+		Latitude: distance.Latitude, Longitude: distance.Longitude,
 	})
 	if err != nil {
 		return fmt.Errorf("aggregator gRPC AggregateDistance: %w", err)

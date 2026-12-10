@@ -227,7 +227,7 @@ func (c *kafkaConsumer) processMessage(ctx context.Context, msg *kafka.Message) 
 	if calculationErr != nil {
 		return fmt.Errorf("calculate distance at %s[%d]@%v: %w", topicName(msg.TopicPartition.Topic), msg.TopicPartition.Partition, msg.TopicPartition.Offset, calculationErr)
 	}
-	req := types.Distance{TenantID: data.TenantID, EventID: eventID, Value: distance, Unix: eventUnix, OBUID: data.OBUID}
+	req := types.Distance{TenantID: data.TenantID, EventID: eventID, Value: distance, Unix: eventUnix, OBUID: data.OBUID, Latitude: data.Latitude, Longitude: data.Longitude}
 	var aggregateErr error
 	for attempt := 1; attempt <= maxAggregateAttempts; attempt++ {
 		aggregateErr = c.aggClient.AggregateInvoiceContext(ctx, req)
