@@ -50,6 +50,8 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 			t.Fatalf("create test topic %s: %v", result.Topic, result.Error)
 		}
 	}
+	waitForKafkaTopicMetadata(t, ctx, admin, topic)
+	waitForKafkaTopicMetadata(t, ctx, admin, topic+".redrive")
 	defer func() {
 		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer deleteCancel()
@@ -84,10 +86,10 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 
 	first := types.OBUData{TenantID: types.LegacyTenantID, OBUID: 71, Latitude: 0, Longitude: 0}
 	second := types.OBUData{TenantID: types.LegacyTenantID, OBUID: 71, Latitude: 0, Longitude: 1}
-	produceTelemetry := func(data types.OBUData) (*kafka.Message, error) {
+	produceTelemetry := func(data types.OBUData) (*kafka.Message, time.Time, error) {
 		payload, err := json.Marshal(data)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		delivery := make(chan kafka.Event, 1)
 		timestamp := time.Now().UTC().Truncate(time.Millisecond)
@@ -97,26 +99,26 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 			Value:          payload,
 			Timestamp:      timestamp,
 		}, delivery); err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		select {
 		case event := <-delivery:
 			if message, ok := event.(*kafka.Message); ok {
 				if message.TopicPartition.Error != nil {
-					return nil, message.TopicPartition.Error
+					return nil, time.Time{}, message.TopicPartition.Error
 				}
-				return message, nil
+				return message, timestamp, nil
 			}
-			return nil, fmt.Errorf("unexpected Kafka delivery event %T", event)
+			return nil, time.Time{}, fmt.Errorf("unexpected Kafka delivery event %T", event)
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, time.Time{}, ctx.Err()
 		}
 	}
-	firstRecord, err := produceTelemetry(first)
+	firstRecord, firstTimestamp, err := produceTelemetry(first)
 	if err != nil {
 		t.Fatalf("produce first telemetry point: %v", err)
 	}
-	if _, err := produceTelemetry(second); err != nil {
+	if _, _, err := produceTelemetry(second); err != nil {
 		t.Fatalf("produce second telemetry point: %v", err)
 	}
 
@@ -138,7 +140,7 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 	redriveKey := []byte(os.Getenv("FLEETTOLL_REDRIVE_KEY"))
 	source := kafkaredrive.Source{
 		Topic: topic, Partition: firstRecord.TopicPartition.Partition,
-		Offset: int64(firstRecord.TopicPartition.Offset), TimestampUnixNano: firstRecord.Timestamp.UnixNano(),
+		Offset: int64(firstRecord.TopicPartition.Offset), TimestampUnixNano: firstTimestamp.UnixNano(),
 	}
 	headers, err := kafkaredrive.Headers(source, firstRecord.Key, firstRecord.Value, redriveKey)
 	if err != nil {
@@ -228,6 +230,9 @@ func TestKafkaConsumerPublishesMalformedTelemetryToDLQ(t *testing.T) {
 			t.Fatalf("create topic %s: %v", result.Topic, result.Error)
 		}
 	}
+	waitForKafkaTopicMetadata(t, ctx, admin, sourceTopic)
+	waitForKafkaTopicMetadata(t, ctx, admin, dlqTopic)
+	waitForKafkaTopicMetadata(t, ctx, admin, redriveTopic)
 	defer func() {
 		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer deleteCancel()
@@ -281,6 +286,12 @@ func TestKafkaConsumerPublishesMalformedTelemetryToDLQ(t *testing.T) {
 	}
 	var deadLetter *kafka.Message
 	for deadLetter == nil {
+		select {
+		case runErr := <-runDone:
+			stop()
+			t.Fatalf("consumer stopped before publishing dead-letter event: %v", runErr)
+		default:
+		}
 		message, err := deadLetterConsumer.ReadMessage(500 * time.Millisecond)
 		if err != nil {
 			if kafkaErr, ok := err.(kafka.Error); ok && kafkaErr.Code() == kafka.ErrTimedOut {
@@ -296,6 +307,32 @@ func TestKafkaConsumerPublishesMalformedTelemetryToDLQ(t *testing.T) {
 			t.Fatalf("read DLQ record: %v", err)
 		}
 		deadLetter = message
+	}
+	// A consumer may observe the appended DLQ record before the publisher sees
+	// its delivery acknowledgment. Wait for the source offset commit to prove
+	// the consumer completed the required publish-before-commit sequence.
+	for {
+		offsetResult, err := admin.ListConsumerGroupOffsets(ctx, []kafka.ConsumerGroupTopicPartitions{{
+			Group: groupID,
+			Partitions: []kafka.TopicPartition{{
+				Topic: &sourceTopic, Partition: 0,
+			}},
+		}})
+		if err == nil && len(offsetResult.ConsumerGroupsTopicPartitions) == 1 {
+			partitions := offsetResult.ConsumerGroupsTopicPartitions[0].Partitions
+			if len(partitions) == 1 && partitions[0].Error == nil && partitions[0].Offset >= kafka.Offset(1) {
+				break
+			}
+		}
+		select {
+		case runErr := <-runDone:
+			stop()
+			t.Fatalf("consumer stopped before source offset commit: %v", runErr)
+		case <-ctx.Done():
+			stop()
+			t.Fatalf("timed out waiting for source offset commit after DLQ delivery: %v", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	stop()
 	if err := <-runDone; err != nil {
@@ -316,6 +353,23 @@ func TestKafkaConsumerPublishesMalformedTelemetryToDLQ(t *testing.T) {
 	}
 	if gotHeaders["fleet-toll-error"] == "" {
 		t.Fatal("DLQ record did not include processing error metadata")
+	}
+}
+
+func waitForKafkaTopicMetadata(t *testing.T, ctx context.Context, admin *kafka.AdminClient, topic string) {
+	t.Helper()
+	for {
+		metadata, err := admin.GetMetadata(&topic, false, 1000)
+		if err == nil {
+			if topicMetadata, ok := metadata.Topics[topic]; ok && topicMetadata.Error.Code() == kafka.ErrNoError && len(topicMetadata.Partitions) > 0 {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for Kafka topic %q metadata: %v", topic, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 

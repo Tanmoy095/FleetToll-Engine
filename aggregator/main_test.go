@@ -46,19 +46,14 @@ func TestTenantCanReadOwnDistanceEventHistory(t *testing.T) {
 	}
 }
 
-func TestDashboardAssetsAreEmbeddedAndServed(t *testing.T) {
+func TestBackendDoesNotServeFrontendAssets(t *testing.T) {
 	handler := newTestHTTPHandler(t, NewInvoiceAggregator(NewMemoryStore()))
 	for _, path := range []string{"/", "/assets/dashboard.css", "/assets/dashboard-extras.css", "/assets/dashboard.js"} {
 		recorder := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		handler.ServeHTTP(recorder, req)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("GET %s status = %d, want 200", path, recorder.Code)
-		}
-		if path == "/" {
-			if !strings.Contains(recorder.Body.String(), "FleetToll") || !strings.Contains(recorder.Body.String(), "Manage tenant vehicles") || !strings.Contains(recorder.Body.String(), "Geofences and tariffs") || recorder.Header().Get("Content-Security-Policy") == "" {
-				t.Fatal("dashboard response missing fleet/toll controls or content security policy")
-			}
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404 because frontend is served separately", path, recorder.Code)
 		}
 	}
 }

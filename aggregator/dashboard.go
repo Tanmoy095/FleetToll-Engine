@@ -1,8 +1,6 @@
 package main
 
 import (
-	"embed"
-	"io/fs"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -10,40 +8,9 @@ import (
 	"strings"
 )
 
-//go:embed ui/index.html ui/assets/*
-var dashboardFS embed.FS
-
-func serveDashboard(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
-		return
-	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeMethodNotAllowed(w, http.MethodGet)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-	data, err := dashboardFS.ReadFile("ui/index.html")
-	if err != nil {
-		http.Error(w, "dashboard unavailable", http.StatusInternalServerError)
-		return
-	}
-	if r.Method == http.MethodGet {
-		_, _ = w.Write(data)
-	}
-}
-
-func dashboardAssets() http.Handler {
-	sub, err := fs.Sub(dashboardFS, "ui/assets")
-	if err != nil {
-		return http.NotFoundHandler()
-	}
-	return http.StripPrefix("/assets/", http.FileServer(http.FS(sub)))
-}
-
+// telemetryProxy forwards the frontend's authenticated browser request to the
+// receiver. The receiver remains the trust boundary for device identity,
+// tenant assignment, OBU allowlisting and Kafka publication.
 func telemetryProxy() http.Handler {
 	targetValue := strings.TrimSpace(os.Getenv("DATA_RECEIVER_HTTP_TARGET"))
 	if targetValue == "" {

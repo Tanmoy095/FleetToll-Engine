@@ -15,7 +15,8 @@
   }
 
   async function request(path, token, options = {}) {
-    const response = await fetch(path, {
+    const apiPath = path.startsWith("/api/") ? path : `/api${path}`;
+    const response = await fetch(apiPath, {
       ...options,
       headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), Authorization: `Bearer ${token}`, ...options.headers },
       cache: "no-store",

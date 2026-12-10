@@ -18,6 +18,8 @@ import (
 const consumerPollTimeout = 250 * time.Millisecond
 const maxAggregateAttempts = 3
 const aggregateRetryDelay = 100 * time.Millisecond
+const maxUnknownTopicReads = 20
+const unknownTopicDelay = 250 * time.Millisecond
 
 // kafkaMessageReader is the part of librdkafka used by the processing loop.
 // Keeping it narrow makes offset behavior unit-testable without replacing the
@@ -143,6 +145,7 @@ func (c *kafkaConsumer) Start(ctx context.Context) error {
 }
 
 func (c *kafkaConsumer) run(ctx context.Context) error {
+	unknownTopicReads := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil
@@ -153,8 +156,23 @@ func (c *kafkaConsumer) run(ctx context.Context) error {
 			if errors.As(err, &kafkaErr) && kafkaErr.Code() == kafka.ErrTimedOut {
 				continue
 			}
+			if errors.As(err, &kafkaErr) && kafkaErr.Code() == kafka.ErrUnknownTopicOrPart {
+				unknownTopicReads++
+				if unknownTopicReads <= maxUnknownTopicReads {
+					logrus.WithError(err).WithField("attempt", unknownTopicReads).Warn("waiting for Kafka topic metadata")
+					timer := time.NewTimer(unknownTopicDelay)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return nil
+					case <-timer.C:
+					}
+					continue
+				}
+			}
 			return fmt.Errorf("read Kafka message: %w", err)
 		}
+		unknownTopicReads = 0
 		if err := c.processMessage(ctx, msg); err != nil {
 			if c.dlq == nil {
 				return err

@@ -19,6 +19,7 @@ import (
 type fakeKafkaConsumer struct {
 	mu              sync.Mutex
 	message         *kafka.Message
+	readErrors      []error
 	commits         int
 	commitErr       error
 	messageRead     chan struct{}
@@ -29,6 +30,11 @@ type fakeKafkaConsumer struct {
 func (f *fakeKafkaConsumer) ReadMessage(timeout time.Duration) (*kafka.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if len(f.readErrors) > 0 {
+		err := f.readErrors[0]
+		f.readErrors = f.readErrors[1:]
+		return nil, err
+	}
 	if f.message != nil {
 		msg := f.message
 		f.message = nil
@@ -39,6 +45,29 @@ func (f *fakeKafkaConsumer) ReadMessage(timeout time.Duration) (*kafka.Message, 
 		return nil, kafka.NewError(kafka.ErrFatal, "test complete", false)
 	}
 	return nil, kafka.NewError(kafka.ErrTimedOut, "poll timeout", false)
+}
+
+func TestKafkaConsumerRetriesWhileTopicMetadataPropagates(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	reader := &fakeKafkaConsumer{
+		message:         &kafka.Message{Value: []byte(`{"obuID":7,"lat":23.7,"long":90.4}`)},
+		readErrors:      []error{kafka.NewError(kafka.ErrUnknownTopicOrPart, "topic metadata is propagating", false)},
+		messageRead:     make(chan struct{}),
+		stopAfterCommit: true,
+	}
+	consumer := newKafkaConsumerWithReader(reader, NewCalculatorService(), client.NewClient(server.URL))
+	if err := consumer.run(context.Background()); err == nil || !strings.Contains(err.Error(), "test complete") {
+		t.Fatalf("consumer run error = %v, want post-commit test stop", err)
+	}
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.commits != 1 {
+		t.Fatalf("commits = %d, want 1 after metadata retry and successful processing", reader.commits)
+	}
 }
 
 func (f *fakeKafkaConsumer) CommitMessage(*kafka.Message) ([]kafka.TopicPartition, error) {

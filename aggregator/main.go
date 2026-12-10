@@ -129,8 +129,6 @@ func newHTTPHandler(svc Aggregator, tenantKeys tenantauth.Authenticator, service
 	mux.Handle("/toll-tariffs", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleTollTariffs(svc))))
 	mux.Handle("/toll-assessments", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleTollAssessments(svc))))
 	mux.Handle("/api/telemetry", telemetryProxy())
-	mux.Handle("/assets/", dashboardAssets())
-	mux.HandleFunc("/", serveDashboard)
 	return mux
 }
 
