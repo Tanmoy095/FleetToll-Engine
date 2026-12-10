@@ -37,7 +37,7 @@ This index describes what each documentation area covers. Current implementation
 - [Feature 07: PostgreSQL replay safety](learning/features/07-postgres-replay-safety.md)
 - [Feature 08: protobuf/gRPC](learning/features/08-protobuf-grpc-aggregator.md)
 - [Feature 09: tenant isolation](learning/features/09-tenant-isolation.md)
-- [Feature 10: Kafka DLQ redrive and interview assignment](learning/features/10-kafka-dlq-redrive.md)
+- [Feature 10: Kafka DLQ redrive](learning/features/10-kafka-dlq-redrive.md)
 
 The detailed interview assignment is private and intentionally stored outside this repository. Do not copy your answer notes into public project documentation.
 

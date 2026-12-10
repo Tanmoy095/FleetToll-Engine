@@ -2,6 +2,7 @@ bin
 .env
 *-redrive-audit.jsonl
 private-redrive-audit.jsonl
+/docs/learning/personal/
 .env.*
 !.env.example
 
