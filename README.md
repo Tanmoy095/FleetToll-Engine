@@ -13,12 +13,13 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 | Distance calculation | Implemented | Haversine kilometers and per-OBU baseline; volatile fallback remains available when the database is unset |
 | Durable replay-safe processing | Implemented in PostgreSQL mode | Inbox result and trip baseline commit in one transaction; real PostgreSQL tests cover replay after a new service instance |
 | Distance aggregation | Implemented | PostgreSQL event ledger has a unique event ID and sums records for the prototype invoice; duplicate events do not add twice |
+| Tenant distance event history | Implemented | Tenant-authenticated, bounded recent-event query backed by PostgreSQL or memory store |
 | Internal aggregation RPC | Implemented | Versioned Protocol Buffers contract and gRPC client/server; the Kafka calculator uses gRPC, while HTTP remains for the current demo API |
 | Toll zones and pricing | Planned | PostGIS geometry, tariff versioning and toll assessment are not implemented |
 | Identity and tenant authorization | Implemented prototype | Device and tenant bearer credentials; tenant-scoped calculator state, distance ledger, invoice lookup, Kafka key and internal service RPC; provisioning and production identity remain manual |
 | Kafka retry and dead-letter recovery | Implemented; real-broker verification pending | Bounded aggregation retries, DLQ quarantine, signed source provenance, preview-first inspection and controlled replay to a separate topic; Kafka integration is pending |
 | Toll pricing, financial invoices, reconciliation | Planned | No PostGIS toll-zone engine, immutable money ledger, or external statement matching yet |
-| Client-facing frontend | Planned | Current project exposes a tenant-authenticated HTTP invoice API; no UI is integrated yet |
+| Client-facing demo dashboard | Implemented for current backend | Embedded responsive UI publishes authenticated telemetry, reads tenant invoice totals and recent event history; toll zones, pricing and financial billing are not implemented |
 | Tracing, metrics and dashboards | Planned | Not implemented |
 | Large-scale workload | Partial | Historical API probes exist; current DLQ/tenant-auth broker behavior and 1,000-device workload are not verified |
 
@@ -27,6 +28,8 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 ```mermaid
 flowchart LR
   Device[Vehicle device + credential] -->|WebSocket JSON + bearer auth| Receiver[Receiver]
+  Client[Client dashboard] -->|same-origin telemetry proxy| Receiver
+  Client -->|tenant-authenticated invoice/history| Aggregator[Aggregator]
   Receiver -->|Kafka record keyed by tenant/OBU| Kafka[(Kafka)]
   Kafka -->|topic:partition:offset| Calculator[Distance calculator]
   Calculator -->|inbox + trip state transaction| DB[(PostgreSQL)]
@@ -75,7 +78,7 @@ docs/security/              Local security reviews and remaining risks
 
 ## Run locally
 
-Requirements: Go 1.21+, Docker Compose and a local network that permits loopback tests. Compose starts Kafka/Zookeeper and PostgreSQL; the Go services run in separate terminals.
+Requirements: Go 1.21+, Docker Compose and a local network that permits loopback tests. Compose starts Kafka/Zookeeper and PostgreSQL; the Go services run in separate terminals. The aggregator serves the dashboard at `http://localhost:3000/`.
 
 ```bash
 docker compose up -d broker postgres
@@ -110,6 +113,8 @@ Each service process must receive the required environment variables; export the
 
 The `FLEETTOLL_TENANT_API_KEYS` JSON supports `device` credentials with an explicit `obu_ids` allowlist and `tenant` credentials for invoice reads. In PostgreSQL mode the configured tenant IDs must already exist in `tenants`; migration seeds tenant 1 as `legacy-local`. Provision additional tenants with an authorized operational process (currently manual SQL). Send the device token as `Authorization: Bearer ...` during the WebSocket handshake. The client frame must not include `tenantID`; the receiver assigns it from the credential.
 
+The client dashboard also accepts one device token and one tenant token from the configured credential set. It keeps them in page memory and clears the password fields after connection. The device credential publishes a location to the authenticated HTTP ingestion endpoint through the aggregator's same-origin proxy; the aggregator then reads `/invoice` and `/invoice/events` using the tenant credential. The event list is capped at 100 rows per request. The dashboard is a demo client, not a replacement for a production identity/session system.
+
 Example telemetry frame:
 
 ```json
@@ -135,6 +140,7 @@ The first point initializes a baseline and contributes zero kilometers. Later po
 | `KAFKA_REDRIVE_TOPIC` | `<KAFKA_TOPIC>.redrive` | Separate replay topic; provision it with at least the input topic's partition count |
 | `FLEETTOLL_REDRIVE_KEY` | required | Shared random key of at least 32 bytes used to sign and verify original source metadata |
 | `FLEETTOLL_REDRIVE_OPERATOR` | required for CLI | Operator identifier written to the local JSONL audit file |
+| `DATA_RECEIVER_HTTP_TARGET` | `http://127.0.0.1:30000` | Receiver destination for dashboard telemetry proxy; caller cannot override it |
 | `DATABASE_URL` | unset | Enables durable calculator and aggregator PostgreSQL mode |
 | `AGGREGATOR_GRPC_TARGET` | `127.0.0.1:3001` | Internal gRPC target used by the distance calculator |
 | `FLEETTOLL_TENANT_API_KEYS` | required | JSON array of tenant/device credentials; tokens must have at least 32 bytes |
@@ -212,10 +218,11 @@ These checks verify the feature in a local development environment; they are not
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go test ./...` — passed.
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go test -race ./...` — passed; macOS emitted non-fatal linker `LC_DYSYMTAB` warnings for test binaries.
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go vet ./...` — passed.
-- Focused `go test ./internal/kafkaredrive ./scripts/dlq_redrive` — passed, including provenance tampering and DLQ record eligibility checks.
-- `go test ./distance_calculator` — unable to complete in this sandbox: test setup panicked when `httptest` tried to bind a loopback listener (`operation not permitted`). This is not a test assertion failure.
-- A tagged real-broker test now exercises signed redrive identity/timestamp restoration through Kafka and the gRPC aggregator. It compiles, but execution remains pending because Docker is unavailable and no broker is listening. Do not treat the path as broker-verified.
-- No load test was run for bounded retry/DLQ. Backend work is ongoing, and no client-facing frontend is integrated yet.
+- Full `go test ./...`, `go test -race ./...` and `go vet ./...` — passed after adding HTTP telemetry ingestion, invoice event history and the dashboard. Race builds emit non-fatal macOS `LC_DYSYMTAB` linker warnings.
+- PostgreSQL integration tests — passed against isolated temporary database `fleettoll_verify`; includes a new tenant-scoped recent-event ordering query.
+- Dashboard static asset, CSP, proxy forwarding, authenticated receiver ingestion and event-history tests — passed.
+- Tagged Kafka tests compile, including signed redrive identity restoration, but have not run against a broker because Docker is unavailable and no Kafka broker is listening.
+- No performance or load test was run for these changes. The dashboard is integrated for current telemetry/distance functionality; the backend tolling product remains incomplete.
 
 ### Local concurrent API probe
 
@@ -251,9 +258,9 @@ Key concepts to be ready to explain:
 6. Add managed identity/credential lifecycle, TLS/mTLS, rate limits, Kafka ACLs and audited administrative operations.
 7. Add OpenTelemetry traces, bounded-cardinality metrics, structured logs, dashboards, SLOs and alerts.
 8. Add CI, end-to-end failure injection, 1,000 API-user and 1,000-device profiles, combined load, and recovery/soak tests.
-9. Integrate a client-facing UI after the backend contracts and security gates stabilize; document how the browser handles operator credentials and API errors.
+9. Expand the embedded client UI as backend capabilities land; current UI covers authenticated telemetry, prototype distance invoice totals and recent distance events.
 
-The roadmap is a plan, not a completion claim. The backend is not complete, and no frontend is integrated. Each item needs implementation evidence, real integration checks and a security review before its status changes.
+The roadmap is a plan, not a completion claim. A client-facing dashboard is now integrated, but the backend is not complete: trip lifecycle, toll zones, toll assessment, pricing, financial billing and reconciliation remain. Each item needs implementation evidence, real integration checks and a security review before its status changes.
 
 ### Tenant isolation increment (2026-11-17)
 

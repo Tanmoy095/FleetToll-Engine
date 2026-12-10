@@ -76,6 +76,63 @@ func TestWebSocketAuthenticatesTenantAndScopesOBU(t *testing.T) {
 	}
 }
 
+func TestHTTPIngestionAuthenticatesAndDerivesTenant(t *testing.T) {
+	credentials, err := tenantauth.New([]tenantauth.CredentialSpec{
+		{Token: "device-tenant-one-0123456789abcdef012345", TenantID: 1, Role: tenantauth.RoleDevice, OBUIDs: []int{7}},
+		{Token: "tenant-operator-token-0123456789abcdef0123", TenantID: 1, Role: tenantauth.RoleTenant},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer := newRecordingProducer()
+	handler := newWebSocketHandler(newDataReceiver(producer, credentials))
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name       string
+		token      string
+		body       string
+		wantStatus int
+	}{
+		{name: "missing credential", body: `{"obuID":7,"lat":23.7,"long":90.4}`, wantStatus: http.StatusUnauthorized},
+		{name: "valid device", token: "device-tenant-one-0123456789abcdef012345", body: `{"obuID":7,"lat":23.7,"long":90.4}`, wantStatus: http.StatusAccepted},
+		{name: "tenant credential cannot ingest", token: "tenant-operator-token-0123456789abcdef0123", body: `{"obuID":7,"lat":23.7,"long":90.4}`, wantStatus: http.StatusForbidden},
+		{name: "out of scope OBU", token: "device-tenant-one-0123456789abcdef012345", body: `{"obuID":8,"lat":23.7,"long":90.4}`, wantStatus: http.StatusForbidden},
+		{name: "client cannot select tenant", token: "device-tenant-one-0123456789abcdef012345", body: `{"tenantID":2,"obuID":7,"lat":23.7,"long":90.4}`, wantStatus: http.StatusBadRequest},
+		{name: "invalid latitude", token: "device-tenant-one-0123456789abcdef012345", body: `{"obuID":7,"lat":91,"long":90.4}`, wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, server.URL+"/telemetry", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.wantStatus)
+			}
+			if tc.name == "valid device" {
+				select {
+				case got := <-producer.items:
+					if got.TenantID != 1 || got.OBUID != 7 {
+						t.Fatalf("published telemetry = %+v, want tenant from credential and OBU 7", got)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("valid HTTP telemetry was not published")
+				}
+			}
+		})
+	}
+}
+
 func newRecordingProducer() *recordingProducer {
 	return &recordingProducer{items: make(chan types.OBUData, 16)}
 }

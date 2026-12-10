@@ -1,6 +1,6 @@
 # Aggregator HTTP security review
 
-Original review date: 2026-11-15. Status rechecked: 2026-11-17. Scope: local aggregator HTTP handlers and the in-memory service/store. This is an adversarial code/test review, not an external penetration test or security certification.
+Original review date: 2026-11-15. Status rechecked: 2026-12-10. Scope: local aggregator HTTP handlers, embedded dashboard, fixed telemetry proxy and memory/PostgreSQL event-history stores. This is an adversarial code/test review, not an external penetration test or security certification.
 
 ## Finding FT-API-001 — unauthenticated distance mutation and invoice lookup
 
@@ -14,6 +14,15 @@ Original review date: 2026-11-15. Status rechecked: 2026-11-17. Scope: local agg
 - Regression test: `TestAggregatorHTTPAuthorizationAndTenantIsolation` exercises missing, unknown, device-role credentials and same OBU/event IDs across tenants.
 - Retest: focused aggregator tests pass.
 - Remaining risk: shared secret lifecycle and plaintext transport remain deployment risks. See `TENANT_ISOLATION_REVIEW.md`; external exposure is not approved.
+
+## Dashboard/API boundary recheck (2026-12-10)
+
+- Dashboard root and embedded assets contain no credential values; page code holds entered tokens only in JavaScript memory and clears the password fields.
+- `POST /api/telemetry` uses a fixed configured proxy destination and rewrites only to receiver `/telemetry`. The receiver independently authenticates the device token, derives tenant ID, checks OBU scope and validates a bounded strict JSON body.
+- `GET /invoice/events` is tenant-authenticated, checks OBU scope, applies a 1..100 result limit, and queries by tenant and OBU. PostgreSQL ordering is deterministic by event timestamp and event ID.
+- The dashboard response sets CSP, `nosniff` and no-cache headers. Telemetry data is not rendered as HTML.
+- Regression coverage: receiver auth/tenant/OBU/payload tests, aggregator history/API tests, embedded asset/CSP test, and proxy forwarding test pass.
+- Residual risk: the UI is a local demo using shared bearer credentials; there is no session broker, token rotation, TLS termination or rate limiting. The default telemetry proxy uses loopback. Keep the services on a trusted local network.
 
 ## Input-handling results
 

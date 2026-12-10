@@ -53,3 +53,33 @@ func (s *PostgresStore) Get(tenantID int64, obuID int) (float64, error) {
 	}
 	return distance, nil
 }
+
+func (s *PostgresStore) Recent(tenantID int64, obuID, limit int) ([]types.Distance, error) {
+	if limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("event limit must be between 1 and 100")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, event_id, distance_km, obu_id, event_unix
+		FROM aggregated_distance_events
+		WHERE tenant_id=$1 AND obu_id=$2
+		ORDER BY event_unix DESC, event_id DESC
+		LIMIT $3`, tenantID, obuID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query recent invoice events: %w", err)
+	}
+	defer rows.Close()
+	events := make([]types.Distance, 0, limit)
+	for rows.Next() {
+		var event types.Distance
+		if err := rows.Scan(&event.TenantID, &event.EventID, &event.Value, &event.OBUID, &event.Unix); err != nil {
+			return nil, fmt.Errorf("scan invoice event: %w", err)
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read invoice events: %w", err)
+	}
+	return events, nil
+}

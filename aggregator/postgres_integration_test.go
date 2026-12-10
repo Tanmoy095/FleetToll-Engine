@@ -62,6 +62,44 @@ func TestPostgresStoreDeduplicatesReplayedDistance(t *testing.T) {
 	}
 }
 
+func TestPostgresStoreReturnsRecentEventsScopedAndOrdered(t *testing.T) {
+	dsn := os.Getenv("DATABASE_TEST_URL")
+	if dsn == "" {
+		t.Skip("set DATABASE_TEST_URL to run against PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants(tenant_id,tenant_name) VALUES (2,'recent-events-test') ON CONFLICT (tenant_id) DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPostgresStore(pool)
+	obuID := int(time.Now().UnixNano() % 1_000_000_000)
+	baseID := fmt.Sprintf("recent-events:%d", time.Now().UnixNano())
+	events := []types.Distance{
+		{TenantID: 1, EventID: baseID + ":old", OBUID: obuID, Value: 1, Unix: 100},
+		{TenantID: 1, EventID: baseID + ":new", OBUID: obuID, Value: 2, Unix: 300},
+		{TenantID: 1, EventID: baseID + ":middle", OBUID: obuID, Value: 3, Unix: 200},
+		{TenantID: 2, EventID: baseID + ":other-tenant", OBUID: obuID, Value: 99, Unix: 400},
+	}
+	for _, event := range events {
+		if err := store.Insert(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.Recent(1, obuID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].EventID != events[1].EventID || got[1].EventID != events[2].EventID {
+		t.Fatalf("recent events = %+v, want newest tenant-1 events in descending event time", got)
+	}
+}
+
 func TestPostgresStoreTreatsEventIDAsData(t *testing.T) {
 	dsn := os.Getenv("DATABASE_TEST_URL")
 	if dsn == "" {

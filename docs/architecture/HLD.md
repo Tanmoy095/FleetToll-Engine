@@ -1,6 +1,6 @@
 # FleetToll Engine high-level design
 
-**Status:** backend checkpoint as of 2026-12-10. PostgreSQL inbox/trip-state and distance-ledger components are implemented when `DATABASE_URL` is set. The internal calculator-to-aggregator call uses gRPC. Bounded retries, signed DLQ provenance, preview and controlled aggregation-failure redrive are implemented in code; real-broker verification is pending. Toll assessment, financial billing, reconciliation, observability, and frontend integration are not implemented.
+**Status:** backend and demo-client checkpoint as of 2026-12-10. PostgreSQL inbox/trip-state and distance-ledger components are implemented when `DATABASE_URL` is set. The internal calculator-to-aggregator call uses gRPC. Bounded retries, signed DLQ provenance and preview/controlled redrive are implemented; real-broker redrive verification is pending. The embedded dashboard exercises authenticated telemetry ingestion, tenant invoice totals and recent distance history. Toll assessment, financial billing, reconciliation and full production observability remain unimplemented.
 
 ## Business purpose
 
@@ -11,12 +11,14 @@ FleetToll is being developed toward a multi-tenant fleet tolling and revenue-ass
 ```mermaid
 flowchart LR
   Device[Vehicle device + bearer credential] -->|WebSocket JSON + auth| Receiver[Data receiver]
+  Client[Client dashboard] -->|same-origin authenticated telemetry| Receiver
+  Client -->|tenant-authenticated invoice/history| Aggregator[Aggregator]
   Receiver -->|tenant:OBU keyed telemetry| Kafka[(Kafka)]
   Kafka -->|consumer group| Calculator[Distance calculator]
   Calculator -->|inbox + trip state transaction| DB[(PostgreSQL)]
   Calculator -->|gRPC distance + event ID| Aggregator[Aggregator]
   Aggregator -->|unique distance ledger| DB
-  Aggregator -->|invoice query| Client[Demo client]
+  Aggregator -->|embedded static dashboard| Client
   Calculator -->|confirmed quarantine| DLQ[(Kafka DLQ)]
   Operator[DLQ CLI] -->|preview / signed replay| Redrive[(Kafka redrive topic)]
   Redrive --> Calculator
@@ -26,13 +28,15 @@ flowchart LR
 
 | Component | Responsibility | Owns today | Communication |
 |---|---|---|---|
-| `data_receiver` | Validate an incoming GPS point and publish it | WebSocket connection handling and Kafka producer | WebSocket in; Kafka out |
+| `data_receiver` | Validate an incoming GPS point and publish it | WebSocket/HTTP ingestion and Kafka producer | WebSocket/HTTP in; Kafka out |
 | Kafka | Buffer and distribute telemetry records | Topic partitions and consumer offsets | Keyed event stream |
 | `distance_calculator` | Calculate incremental great-circle distance and return saved result on replay | PostgreSQL `processed_telemetry` and `trip_state` when configured; otherwise memory | Kafka in; gRPC out |
 | `aggregator` | Validate/idempotently store distance events and serve prototype invoice totals | PostgreSQL `aggregated_distance_events` when configured; otherwise memory | gRPC internal service; HTTP demo/query API |
 | `obu` | Generate sample device traffic | Simulator process | Authenticated WebSocket client; random points are valid-range demo input, not a realistic route |
 
 Tenant isolation and prototype bearer-token authentication are implemented in the telemetry, invoice and internal aggregation paths. A managed identity/auth service, credential rotation, TLS/mTLS, toll zones, a financial invoice ledger, reconciliation and tracing/metrics are not implemented. PostgreSQL currently stores telemetry processing state and distance events only.
+
+The dashboard is embedded in the aggregator binary and served on the aggregator HTTP origin. Its narrow `/api/telemetry` reverse proxy forwards to the configured receiver `/telemetry` handler; the receiver validates the device bearer token and derives tenant identity. Invoice totals and recent events use tenant-authenticated API routes. Browser tokens stay in page memory and are not persisted. The displayed amount is the existing prototype `10 × distance` estimate, not a priced toll or financial invoice.
 
 ## Event workflow
 

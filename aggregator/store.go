@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 
 	"github.com/Tanmoy095/FleetToll-Engine/types"
@@ -54,4 +55,28 @@ func (s *MemoryStore) Get(tenantID int64, id int) (float64, error) {
 	}
 	return dist, nil
 
+}
+
+func (s *MemoryStore) Recent(tenantID int64, obuID, limit int) ([]types.Distance, error) {
+	if limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("event limit must be between 1 and 100")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	events := make([]types.Distance, 0)
+	for key, event := range s.events {
+		if key.tenantID == tenantID && event.OBUID == obuID {
+			events = append(events, event)
+		}
+	}
+	sort.Slice(events, func(a, b int) bool {
+		if events[a].Unix == events[b].Unix {
+			return events[a].EventID > events[b].EventID
+		}
+		return events[a].Unix > events[b].Unix
+	})
+	if len(events) > limit {
+		events = events[:limit]
+	}
+	return events, nil
 }

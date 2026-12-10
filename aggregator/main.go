@@ -122,10 +122,70 @@ func newHTTPHandler(svc Aggregator, tenantKeys tenantauth.Authenticator, service
 	aggregate := tenantauth.ServiceTokenHTTPMiddleware(serviceToken, handleAggregate(svc))
 	mux.Handle("/aggregate", aggregate)
 	mux.Handle("/invoice", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetInvoice(svc))))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
-	})
+	mux.Handle("/invoice/events", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetInvoiceEvents(svc))))
+	mux.Handle("/api/telemetry", telemetryProxy())
+	mux.Handle("/assets/", dashboardAssets())
+	mux.HandleFunc("/", serveDashboard)
 	return mux
+}
+
+func handleGetInvoiceEvents(svc Aggregator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid query string"})
+			return
+		}
+		obuValues := query["obu"]
+		if len(obuValues) != 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "exactly one OBU ID is required"})
+			return
+		}
+		obuID, err := strconv.Atoi(obuValues[0])
+		if err != nil || obuID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "OBU ID must be a positive integer"})
+			return
+		}
+		limit := 50
+		if values, ok := query["limit"]; ok {
+			if len(values) != 1 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be specified once"})
+				return
+			}
+			limit, err = strconv.Atoi(values[0])
+			if err != nil || limit < 1 || limit > 100 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be between 1 and 100"})
+				return
+			}
+		}
+		principal, ok := tenantauth.PrincipalFromContext(r.Context())
+		if !ok || principal.Role != tenantauth.RoleTenant {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant credential required"})
+			return
+		}
+		if !principal.AllowsOBU(obuID) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "OBU ID is outside credential scope"})
+			return
+		}
+		reader, ok := svc.(interface {
+			RecentEvents(int64, int, int) ([]types.Distance, error)
+		})
+		if !ok {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "event history is unavailable"})
+			return
+		}
+		events, err := reader.RecentEvents(principal.TenantID, obuID, limit)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not retrieve event history"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, events)
+	}
 }
 
 func handleGetInvoice(svc Aggregator) http.HandlerFunc {

@@ -21,6 +21,7 @@ type Aggregator interface {
 type storer interface {
 	Insert(types.Distance) error
 	Get(int64, int) (float64, error)
+	Recent(int64, int, int) ([]types.Distance, error)
 }
 
 type InvoiceAggregator struct {
@@ -64,4 +65,11 @@ func (i *InvoiceAggregator) Calculate_Invoice(tenantID int64, obuID int) (*types
 	}
 	return inv, nil
 
+}
+
+func (i *InvoiceAggregator) RecentEvents(tenantID int64, obuID, limit int) ([]types.Distance, error) {
+	if tenantID <= 0 || obuID <= 0 || limit <= 0 || limit > 100 {
+		return nil, fmt.Errorf("tenant, OBU and event limit must be valid")
+	}
+	return i.store.Recent(tenantID, obuID, limit)
 }

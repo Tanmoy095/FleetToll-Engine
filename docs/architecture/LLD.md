@@ -1,6 +1,6 @@
 # FleetToll Engine low-level design
 
-**Status:** documents the current Go implementation as of 2026-12-10, including prototype bearer authentication, tenant-scoped PostgreSQL persistence, bounded Kafka retries, and signed DLQ inspection/redrive.
+**Status:** documents the current Go implementation as of 2026-12-10, including prototype bearer authentication, tenant-scoped PostgreSQL persistence, bounded Kafka retries, signed DLQ inspection/redrive, and an embedded dashboard backed by authenticated telemetry and invoice-history endpoints.
 
 ## Package map
 
@@ -67,6 +67,8 @@ Current edge behavior:
 - After malformed JSON, calculation failure, or exhausted RPC retries, `kafkaDeadLetterPublisher` writes the original key and raw payload to `KAFKA_DLQ_TOPIC` (default `obudata.dlq`) with HMAC-signed source topic/partition/offset/timestamp, bound to the original key and payload, plus processing-error headers. `run` commits the source offset only after the per-message delivery event succeeds; a failed or timed-out DLQ write leaves the source uncommitted and stops the consumer.
 - DLQ delivery and source offset commit are separate operations. An ambiguous delivery result can duplicate the quarantine record on redelivery. The `scripts/dlq_redrive` CLI selects an exact DLQ coordinate, previews by default, and allows only exhausted aggregation failures to publish to a separate redrive topic. The consumer verifies signed provenance from that topic and restores the original event ID/timestamp. Malformed/calculation failures need explicit repair.
 - After three gRPC failures, the record is sent to DLQ; PostgreSQL mode replays the saved distance and the tenant-scoped aggregate ledger handles an ambiguous RPC outcome idempotently.
+- `GET /invoice/events?obu=<id>&limit=<1..100>` returns recent tenant-scoped distance events ordered by event timestamp then event ID. PostgreSQL uses a bounded query; memory mode sorts matching event values before limiting.
+- The aggregator serves embedded assets at `/`. Its narrow `/api/telemetry` reverse proxy forwards requests to the configured receiver's authenticated `POST /telemetry` handler; the destination cannot be selected by the HTTP caller.
 - gRPC success followed by a commit error can cause replay; event identity lets both durable stores detect the repeat.
 - Cancellation can cancel an in-flight RPC, but current store interfaces do not propagate its context to SQL; the event remains uncommitted and the RPC outcome may be ambiguous.
 

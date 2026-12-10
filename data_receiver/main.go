@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,6 +40,7 @@ func main() {
 func newWebSocketHandler(receiver *DataReceiver) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", receiver.handleWS)
+	mux.HandleFunc("/telemetry", receiver.handleHTTPIngestion)
 	return receiver.auth.HTTPMiddleware(mux)
 }
 
@@ -47,6 +49,64 @@ func newWebSocketHandler(receiver *DataReceiver) http.Handler {
 type DataReceiver struct {
 	prod DataProducer
 	auth tenantauth.Authenticator
+}
+
+func (dr *DataReceiver) handleHTTPIngestion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeReceiverJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		writeReceiverJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+		return
+	}
+	principal, ok := tenantauth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeReceiverJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if !principal.IsDevice() {
+		writeReceiverJSON(w, http.StatusForbidden, map[string]string{"error": "device credential required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxOBUMessageBytes)
+	payload, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeReceiverJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "telemetry frame too large"})
+			return
+		}
+		writeReceiverJSON(w, http.StatusBadRequest, map[string]string{"error": "could not read telemetry frame"})
+		return
+	}
+	data, err := decodeOBUData(payload)
+	if err != nil {
+		writeReceiverJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid telemetry payload"})
+		return
+	}
+	data.TenantID = principal.TenantID
+	if err := validateOBUData(data); err != nil {
+		writeReceiverJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid telemetry values"})
+		return
+	}
+	if !principal.AllowsOBU(data.OBUID) {
+		writeReceiverJSON(w, http.StatusForbidden, map[string]string{"error": "OBU ID is outside credential scope"})
+		return
+	}
+	if err := dr.produceData(data); err != nil {
+		writeReceiverJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "telemetry temporarily unavailable"})
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func writeReceiverJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
 }
 
 func NewDataReceiver() (*DataReceiver, error) {

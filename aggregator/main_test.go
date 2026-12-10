@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,74 @@ import (
 	"github.com/Tanmoy095/FleetToll-Engine/internal/tenantauth"
 	"github.com/Tanmoy095/FleetToll-Engine/types"
 )
+
+func TestTenantCanReadOwnDistanceEventHistory(t *testing.T) {
+	svc := NewInvoiceAggregator(NewMemoryStore())
+	want := types.Distance{TenantID: 1, EventID: "obudata:0:5", Value: 4.25, OBUID: 42, Unix: 1700000000}
+	if err := svc.AggregateDistance(want); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(newTestHTTPHandler(t, svc))
+	defer server.Close()
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/invoice/events?obu=42", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testTenantToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var got []types.Distance
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("distance events = %+v, want [%+v]", got, want)
+	}
+}
+
+func TestDashboardAssetsAreEmbeddedAndServed(t *testing.T) {
+	handler := newTestHTTPHandler(t, NewInvoiceAggregator(NewMemoryStore()))
+	for _, path := range []string{"/", "/assets/dashboard.css", "/assets/dashboard.js"} {
+		recorder := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		handler.ServeHTTP(recorder, req)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, recorder.Code)
+		}
+		if path == "/" {
+			if !strings.Contains(recorder.Body.String(), "FleetToll") || recorder.Header().Get("Content-Security-Policy") == "" {
+				t.Fatal("dashboard response missing app title or content security policy")
+			}
+		}
+	}
+}
+
+func TestTelemetryProxyForwardsAuthenticatedRequestToReceiverRoute(t *testing.T) {
+	var gotPath, gotAuthorization string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuthorization = r.Header.Get("Authorization")
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer backend.Close()
+	t.Setenv("DATA_RECEIVER_HTTP_TARGET", backend.URL)
+	handler := newTestHTTPHandler(t, NewInvoiceAggregator(NewMemoryStore()))
+	req := httptest.NewRequest(http.MethodPost, "/api/telemetry", strings.NewReader(`{"obuID":7,"lat":23.7,"long":90.4}`))
+	req.Header.Set("Authorization", "Bearer device-token-0123456789abcdef")
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusAccepted || gotPath != "/telemetry" || gotAuthorization != req.Header.Get("Authorization") {
+		t.Fatalf("proxy response=%d path=%q authorization_forwarded=%t", response.Code, gotPath, gotAuthorization == req.Header.Get("Authorization"))
+	}
+}
 
 const (
 	testTenantToken  = "tenant-test-token-0123456789abcdef"
@@ -404,6 +474,9 @@ type failingStore struct{}
 
 func (failingStore) Insert(types.Distance) error     { return errors.New("storage unavailable") }
 func (failingStore) Get(int64, int) (float64, error) { return 0, errors.New("storage unavailable") }
+func (failingStore) Recent(int64, int, int) ([]types.Distance, error) {
+	return nil, errors.New("storage unavailable")
+}
 
 func TestAggregatorHTTPAuthorizationAndTenantIsolation(t *testing.T) {
 	svc := NewInvoiceAggregator(NewMemoryStore())

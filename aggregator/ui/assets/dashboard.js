@@ -1,0 +1,185 @@
+(() => {
+  const state = { tenantToken: "", deviceToken: "", obuId: 0, busy: false, pointCount: 0, lastEventId: "", eventCount: 0 };
+  const $ = (id) => document.getElementById(id);
+  const form = $("connectForm");
+  const sendButton = $("sendPointButton");
+  const nextButton = $("nextPointButton");
+  const message = $("telemetryMessage");
+  const connectMessage = $("connectMessage");
+
+  $("todayLabel").textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date());
+
+  function setMessage(target, text, kind = "") {
+    target.textContent = text;
+    target.className = `form-message ${kind}`.trim();
+  }
+
+  async function request(path, token, options = {}) {
+    const response = await fetch(path, {
+      ...options,
+      headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), Authorization: `Bearer ${token}`, ...options.headers },
+      cache: "no-store",
+    });
+    let data = {};
+    try { data = await response.json(); } catch { /* error bodies may not be JSON */ }
+    if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+    return data;
+  }
+
+  function formatDistance(value) {
+    return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function formatAmount(value) {
+    return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function showNoInvoice() {
+    $("distanceValue").textContent = "0.00";
+    $("amountValue").textContent = "0.00";
+  }
+
+  function shortEventId(value) {
+    const parts = String(value || "").split(":");
+    return parts.length >= 3 ? `${parts[0]} · ${parts[1]}:${parts[2]}` : String(value || "—");
+  }
+
+  function renderEvents(events) {
+    const body = $("eventsBody");
+    body.replaceChildren();
+    $("eventCount").textContent = String(events.length);
+    state.lastEventId = events.length ? String(events[0].eventID || "") : "";
+    state.eventCount = events.length;
+    if (!events.length) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 3;
+      cell.className = "empty-state";
+      cell.textContent = "No processed distance events for this OBU yet.";
+      row.append(cell);
+      body.append(row);
+      return;
+    }
+    for (const event of events) {
+      const row = document.createElement("tr");
+      const id = document.createElement("td");
+      id.className = "event-id";
+      id.textContent = shortEventId(event.eventID);
+      id.title = event.eventID;
+      const time = document.createElement("td");
+      const millis = Number(event.unix) / 1e6;
+      time.textContent = Number.isFinite(millis) ? new Date(millis).toLocaleString() : "—";
+      const distance = document.createElement("td");
+      distance.className = "distance-cell";
+      distance.textContent = `${formatDistance(event.value)} km`;
+      row.append(id, time, distance);
+      body.append(row);
+    }
+  }
+
+  async function refreshDashboard() {
+    if (!state.tenantToken || !state.obuId) return;
+    $("ledgerObu").textContent = String(state.obuId);
+    try {
+      const [invoice, events] = await Promise.all([
+        request(`/invoice?obu=${encodeURIComponent(state.obuId)}`, state.tenantToken).catch((error) => {
+          if (/invoice not found/i.test(error.message)) return null;
+          throw error;
+        }),
+        request(`/invoice/events?obu=${encodeURIComponent(state.obuId)}&limit=25`, state.tenantToken),
+      ]);
+      if (invoice) {
+        $("distanceValue").textContent = formatDistance(invoice.totalDistance);
+        $("amountValue").textContent = formatAmount(invoice.totalAmount);
+      } else showNoInvoice();
+      renderEvents(events);
+      $("pipelineStatus").className = "badge active";
+      $("pipelineStatus").lastChild.textContent = " Ledger current";
+      setMessage(connectMessage, "Workspace connected. Tenant data is scoped by your operator credential.", "success");
+      return true;
+    } catch (error) {
+      setMessage(connectMessage, error.message, "error");
+      return false;
+    }
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const tenantToken = $("tenantToken").value.trim();
+    const deviceToken = $("deviceToken").value.trim();
+    const obuId = Number($("obuId").value);
+    if (tenantToken.length < 32 || deviceToken.length < 32 || !Number.isSafeInteger(obuId) || obuId <= 0) {
+      setMessage(connectMessage, "Use valid configured credentials and a positive OBU ID.", "error");
+      return;
+    }
+    state.tenantToken = tenantToken;
+    state.deviceToken = deviceToken;
+    state.obuId = obuId;
+    $("tenantToken").value = "";
+    $("deviceToken").value = "";
+    sendButton.disabled = false;
+    nextButton.disabled = false;
+    setMessage(connectMessage, "Checking tenant access…");
+    const valid = await refreshDashboard();
+    if (!valid) {
+      state.tenantToken = "";
+      state.deviceToken = "";
+      sendButton.disabled = true;
+      nextButton.disabled = true;
+    }
+  });
+
+  async function publishPoint() {
+    if (state.busy || !state.deviceToken) return;
+    const latitude = Number($("latitude").value);
+    const longitude = Number($("longitude").value);
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      setMessage(message, "Enter a valid latitude and longitude.", "error");
+      return;
+    }
+    state.busy = true;
+    const previousEventId = state.lastEventId;
+    const previousEventCount = state.eventCount;
+    sendButton.disabled = true;
+    nextButton.disabled = true;
+    $("pipelineStatus").className = "badge neutral";
+    $("pipelineStatus").lastChild.textContent = " Publishing";
+    setMessage(message, "Publishing telemetry and waiting for the distance ledger…");
+    try {
+      await request("/api/telemetry", state.deviceToken, {
+        method: "POST",
+        body: JSON.stringify({ obuID: state.obuId, lat: latitude, long: longitude }),
+      });
+      state.pointCount += 1;
+      const marker = $("mapMarker");
+      marker.style.left = `${Math.min(76, 42 + state.pointCount * 5)}%`;
+      marker.style.top = `${Math.max(24, 45 - state.pointCount * 3)}%`;
+      let processed = false;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        await refreshDashboard();
+        if ((state.lastEventId && state.lastEventId !== previousEventId) || state.eventCount > previousEventCount) { processed = true; break; }
+      }
+      setMessage(message, processed ? "Location accepted and reflected in the tenant ledger." : "Location was accepted by Kafka. Processing may still be in progress; refresh the ledger shortly.", processed ? "success" : "");
+      $("pipelineStatus").className = processed ? "badge active" : "badge neutral";
+      $("pipelineStatus").lastChild.textContent = processed ? " Ledger updated" : " In progress";
+    } catch (error) {
+      setMessage(message, error.message, "error");
+      $("pipelineStatus").className = "badge neutral";
+      $("pipelineStatus").lastChild.textContent = " Needs attention";
+    } finally {
+      state.busy = false;
+      sendButton.disabled = !state.deviceToken;
+      nextButton.disabled = !state.deviceToken;
+    }
+  }
+
+  sendButton.addEventListener("click", publishPoint);
+  nextButton.addEventListener("click", () => {
+    const longitude = Number($("longitude").value);
+    $("longitude").value = (longitude + 0.001).toFixed(6);
+    publishPoint();
+  });
+  $("refreshButton").addEventListener("click", refreshDashboard);
+  $("ledgerRefresh").addEventListener("click", refreshDashboard);
+})();

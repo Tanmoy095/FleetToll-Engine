@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/Tanmoy095/FleetToll-Engine/types"
@@ -51,4 +52,17 @@ func (l *LoggingMiddleware) Calculate_Invoice(tenantID int64, obuID int) (invoic
 
 	invoice, err = l.next.Calculate_Invoice(tenantID, obuID)
 	return
+}
+
+func (l *LoggingMiddleware) RecentEvents(tenantID int64, obuID, limit int) (events []types.Distance, err error) {
+	defer func(start time.Time) {
+		logrus.WithFields(logrus.Fields{"tenant_id": tenantID, "obu_id": obuID, "limit": limit, "took": time.Since(start)}).WithError(err).Info("Read recent distance events")
+	}(time.Now())
+	reader, ok := l.next.(interface {
+		RecentEvents(int64, int, int) ([]types.Distance, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("recent distance events are unavailable")
+	}
+	return reader.RecentEvents(tenantID, obuID, limit)
 }

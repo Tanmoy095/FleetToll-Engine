@@ -79,3 +79,5 @@ Executed unit probes for latitude/longitude bounds, NaN, and invalid OBU IDs; al
 ## Tenant identity and authorization
 
 Study the end-to-end tenant identity implementation, composite PostgreSQL keys, auth roles, protobuf field compatibility and open security limits in [Feature 09](features/09-tenant-isolation.md). Complete the private review exercises before changing this boundary.
+
+The current recovery and client-demo additions are documented in [Feature 10: signed Kafka DLQ redrive](features/10-kafka-dlq-redrive.md) and [Feature 11: client dashboard and authenticated telemetry API](features/11-client-dashboard.md). Personal interview assignments remain in a local ignored directory and are not published.

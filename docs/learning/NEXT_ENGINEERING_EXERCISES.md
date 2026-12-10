@@ -1,6 +1,6 @@
 # FleetToll learning checkpoint
 
-This file contains foundational and current interview exercises. PostgreSQL, protobuf/gRPC, tenant isolation, bounded aggregation retries, and a preview-first signed DLQ redrive CLI are implemented in code. Real-broker verification for the signed redrive path is pending. Start with the current recovery assignment and then use the earlier prompts to explain the delivery path and its failure windows.
+This file contains foundational and current interview exercises. PostgreSQL, protobuf/gRPC, tenant isolation, bounded aggregation retries, a preview-first signed DLQ redrive CLI, authenticated HTTP telemetry ingestion and an embedded client dashboard are implemented in code. Real-broker verification for signed redrive and browser-to-Kafka flow is pending. The next major backend gaps are trip lifecycle, toll-zone management/geospatial assessment, pricing, a financial ledger and reconciliation. Personal assignment files are kept locally ignored rather than published.
 
 ## Exercise 1 — Trace one telemetry record
 
