@@ -26,11 +26,11 @@ Updated: 2026-12-10. This is an evidence-based progress record, not a production
 
 Tenant isolation is implemented across credential-derived device identity, OBU allowlists, tenant-scoped memory/PostgreSQL access, tenant-qualified Kafka keys, migration 002, tenant-aware protobuf fields, and service-token protection for internal aggregation. The exact checks and limits for this revision are:
 
-The latest feature checkpoint adds PostGIS toll zones, event-time pricing and assessment APIs/UI. Its tagged PostgreSQL integration test exercises geometry validity and boundary handling, entry/re-entry state, crossing segments, tariff timing, duplicate replay, late-event rollback and tenant isolation. Kafka-backed telemetry still needs a running broker, receiver and calculator; no real-broker end-to-end run was available for this checkpoint.
+The latest feature checkpoint adds PostGIS toll zones, event-time pricing and assessment APIs/UI. Its tagged PostgreSQL integration test exercises geometry validity and boundary handling, entry/re-entry state, crossing segments, tariff timing, duplicate replay, late-event rollback and tenant isolation. On 2026-12-11, a local Kafka 4.0.0 happy path also ran from the dashboard telemetry proxy through receiver, consumer, authenticated gRPC, PostgreSQL/PostGIS and the visible assessment ledger. The full tagged DLQ/redrive recovery suite and workload tests remain open.
 
 - Full unit suite, race detector and `go vet` passed on the current toll checkpoint.
 - Complete tagged aggregator PostgreSQL/PostGIS integration passed against fresh isolated PostgreSQL 18/PostGIS 3.7 database `fleettoll_postgis_verify2`.
-- The tagged Kafka suite completed its available checks; this is not evidence of a sustained real-broker run or a DLQ recovery drill for the current revision.
+- Local Kafka happy path passed; tagged DLQ/redrive recovery and sustained real-broker workload are not verified for this revision.
 - Authenticated 1,000-call gRPC probe passed with zero errors against the in-memory store. This is not a PostgreSQL load result.
 - Security review was adversarial self-review, not an independent audit.
 
@@ -38,12 +38,12 @@ Credential configuration is a prototype shared-secret scheme. Tenant provisionin
 
 ## Next implementation sequence
 
-1. Current local gates passed 2026-12-10: `go test ./...`, `go test -race ./...`, `go vet ./...`, fresh-database tagged PostgreSQL/PostGIS aggregator integration, `node --check aggregator/ui/assets/dashboard.js`, and `git diff --check`. HTTP smoke passed for dashboard, auth rejection, zone CRUD, tariff scheduling and assessment query. macOS test linking emitted non-fatal `LC_DYSYMTAB` warnings. No load test or Kafka-backed end-to-end run was done for this slice.
+1. Current local gates passed: `go test ./...`, `go test -race ./...`, `go vet ./...`, fresh-database tagged PostgreSQL/PostGIS aggregator integration, `node --check aggregator/ui/assets/dashboard.js`, and `git diff --check`. HTTP smoke passed for dashboard, auth rejection, zone CRUD, tariff scheduling and assessment query. Kafka happy-path telemetry produced a visible assessment on 2026-12-11. macOS test linking emitted non-fatal `LC_DYSYMTAB` warnings. No load test or DLQ/redrive recovery drill was run for this slice.
 2. Replace prototype shared bearer secrets with managed identity, rotation/revocation, TLS/mTLS, audit events and rate limiting; connect fleet registration to audited device credential provisioning and remove tenant-1 compatibility fallbacks.
 3. Verify retry/DLQ/redrive behavior against a real broker; replace local operator assertions and file audit with authenticated, durable recovery controls and outcome tracking.
 4. Define retention, backup/restore, pool sizing and low-downtime migration operations.
 5. Replace prototype floating-point distance estimates with invoice-grade integer-minor-unit accounting, immutable invoice versions, reversals and reconciliation.
 6. Add trace propagation, bounded-cardinality metrics, dashboards, SLOs, 1,000-WebSocket and combined-load runs; profile before tuning.
-7. Validate end-to-end dashboard telemetry against Kafka, receiver, calculator and PostgreSQL when Docker/broker services are available.
+7. Run the full tagged Kafka DLQ/redrive suite and add failure injection for broker, gRPC and database outages; the local happy path is verified, but recovery behavior still needs a broker drill.
 
 Each feature needs a demonstrated RED/GREEN/REFACTOR loop, meaningful unit tests, real integration tests where infrastructure is relevant, a local adversarial review, honest measured performance evidence and a learning guide.

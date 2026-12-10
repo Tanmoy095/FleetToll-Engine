@@ -22,7 +22,7 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 | Kafka retry and dead-letter recovery | Implemented; real-broker verification pending | Bounded aggregation retries, DLQ quarantine, signed source provenance, preview-first inspection and controlled replay to a separate topic; Kafka integration is pending |
 | Toll assessment | Implemented prototype | Integer-minor-unit charge snapshots with replay protection; GPS segment matching can misclassify road usage and is not financial billing |
 | Financial invoices and reconciliation | Planned | Immutable invoices, corrections, payment collection and external statement matching are not implemented |
-| Client-facing demo dashboard | Implemented for current backend | Embedded responsive UI manages tenant fleet metadata, publishes authenticated telemetry, and reads invoice totals, events, trips, toll zones, tariffs and assessment history; end-to-end telemetry requires Kafka, receiver and calculator |
+| Client-facing demo dashboard | Implemented for current backend | Embedded responsive UI manages tenant fleet metadata, publishes authenticated telemetry, and reads invoice totals, events, trips, toll zones, tariffs and assessment history; full local telemetry flow was exercised through Kafka, receiver, calculator, gRPC and PostGIS on 2026-12-11 |
 | Tracing, metrics and dashboards | Planned | Not implemented |
 | Large-scale workload | Partial | Historical API probes exist; current DLQ/tenant-auth broker behavior and 1,000-device workload are not verified |
 
@@ -87,6 +87,14 @@ Requirements: Go 1.21+, Docker Compose and a local network that permits loopback
 docker compose up -d broker postgres
 ```
 
+Create the input, dead-letter and redrive topics before starting the calculator (the consumer subscribes to input and redrive at startup):
+
+```bash
+for topic in obudata obudata.dlq obudata.redrive; do
+  docker compose exec broker kafka-topics --bootstrap-server broker:29092 --create --if-not-exists --topic "$topic" --partitions 1 --replication-factor 1
+done
+```
+
 PostgreSQL is bound to `127.0.0.1:15432` so it does not collide with a local server on port 5432. The Compose credentials are development-only.
 
 For durable mode, export the same DSN in the calculator and aggregator terminals:
@@ -95,6 +103,7 @@ For durable mode, export the same DSN in the calculator and aggregator terminals
 # Replace all sample values with unique secrets; never commit them.
 export FLEETTOLL_TENANT_API_KEYS='[{"token":"replace-with-at-least-32-random-bytes-device","tenant_id":1,"role":"device","obu_ids":[12345]},{"token":"replace-with-at-least-32-random-bytes-operator","tenant_id":1,"role":"tenant"}]'
 export AGGREGATOR_GRPC_TOKEN='replace-with-at-least-32-random-bytes-service-token'
+export FLEETTOLL_REDRIVE_KEY='replace-with-at-least-32-random-bytes-redrive-key'
 export DATABASE_URL='postgres://fleettoll:fleetdev@localhost:15432/fleettoll?sslmode=disable'
 ```
 
@@ -112,7 +121,7 @@ KAFKA_BROKERS=localhost:9092 KAFKA_TOPIC=obudata AGGREGATOR_GRPC_TARGET=127.0.0.
 KAFKA_BROKERS=localhost:9092 KAFKA_TOPIC=obudata go run ./data_receiver
 ```
 
-Each service process must receive the required environment variables; export the same tenant-key JSON and gRPC service token in every terminal. The simulator also needs `FLEETTOLL_SIMULATOR_DEVICE_TOKEN` matching one configured device credential. The services read environment variables directly and do not load `.env` files. If `DATABASE_URL` is unset, the calculator and aggregator explicitly use volatile in-memory state; restart-safe behavior then does not apply.
+Each service process must receive the required environment variables; export the same tenant-key JSON, gRPC service token, database URL and DLQ signing key in every terminal. The simulator also needs `FLEETTOLL_SIMULATOR_DEVICE_TOKEN` matching one configured device credential. The services read environment variables directly and do not load `.env` files. If `DATABASE_URL` is unset, the calculator and aggregator explicitly use volatile in-memory state; restart-safe behavior then does not apply.
 
 The `FLEETTOLL_TENANT_API_KEYS` JSON supports `device` credentials with an explicit `obu_ids` allowlist and `tenant` credentials for invoice reads. In PostgreSQL mode the configured tenant IDs must already exist in `tenants`; migration seeds tenant 1 as `legacy-local`. Provision additional tenants with an authorized operational process (currently manual SQL). Send the device token as `Authorization: Bearer ...` during the WebSocket handshake. The client frame must not include `tenantID`; the receiver assigns it from the credential.
 
@@ -225,10 +234,10 @@ These checks verify the feature in a local development environment; they are not
 - Full `go test ./...`, `go test -race ./...` and `go vet ./...` — passed after adding HTTP telemetry ingestion, invoice event history and the dashboard. Race builds emit non-fatal macOS `LC_DYSYMTAB` linker warnings.
 - PostgreSQL integration tests — passed against isolated temporary database `fleettoll_verify`; includes tenant-scoped event ordering, trip idle-gap split, replay, late-point rejection, trip-history query, fleet CRUD, duplicate rejection and tenant isolation.
 - Dashboard asset/CSP, proxy forwarding, authenticated receiver ingestion, event-history, trip-history and tenant fleet CRUD tests — passed.
-- Tagged Kafka tests compile, including signed redrive identity restoration, but have not run against a broker because Docker is unavailable and no Kafka broker is listening.
-- Current toll checkpoint: `go test ./...`, `go test -race ./...`, `go vet ./...`, fresh-database tagged PostgreSQL/PostGIS integration (`fleettoll_postgis_verify2`), JavaScript syntax validation and `git diff --check` passed. Race linking emitted non-fatal macOS `LC_DYSYMTAB` warnings.
+- Tagged Kafka tests compile, including signed redrive identity restoration. The current browser-to-assessment happy path was exercised against local Kafka 4.0.0 on 2026-12-11; the full tagged DLQ/redrive recovery suite and sustained broker workload remain unverified.
+- Current toll checkpoint (2026-12-10): `go test ./...`, `go test -race ./...`, `go vet ./...`, fresh-database tagged PostgreSQL/PostGIS integration (`fleettoll_postgis_verify2`), JavaScript syntax validation and `git diff --check` passed. Race linking emitted non-fatal macOS `LC_DYSYMTAB` warnings.
 - HTTP smoke: PostgreSQL-mode dashboard served HTML; missing credentials received 401; zone create/list returned 201/200; tariff scheduling returned 201; assessment history returned 200.
-- No performance or real-broker end-to-end telemetry test was run for the toll feature. Full incoming telemetry needs Kafka, receiver and calculator. Financial billing and reconciliation remain incomplete. Fleet registration does not provision device credentials or change OBU allowlists.
+- End-to-end local happy path (2026-12-11): dashboard telemetry proxy returned 202; Kafka delivered a keyed event; calculator persisted trip/inbox state and called authenticated gRPC; PostGIS assessment history returned the expected 500 BDT charge for the demo zone. The tagged DLQ/redrive recovery suite, performance/load and full failure matrix remain unverified. Financial billing and reconciliation remain incomplete. Fleet registration does not provision device credentials or change OBU allowlists.
 
 ### Local concurrent API probe
 

@@ -33,6 +33,8 @@ Distance-only billing cannot represent bridge, tunnel, or congestion-zone tolls.
 
 `TestPostgresTollAssessmentUsesCoveredGeometryAndEventTimeTariff` runs against real PostGIS. It covers a boundary point, staying inside without repeat charge, exiting and re-entering under a later tariff, an outside point, segment crossing, event replay, late-event rollback, invalid geometry, tariff overlap rejection, and tenant isolation. gRPC unit tests verify latitude/longitude survive protobuf serialization. Full test/race/vet gates are recorded in the roadmap for the checkpoint that includes this feature.
 
+On 2026-12-11, the local happy path was exercised through the embedded dashboard proxy, Kafka 4.0.0, the receiver, calculator, authenticated gRPC and PostgreSQL/PostGIS. The assessment API then returned a 500 BDT charge for the configured Dhaka demo zone. This is a local integration smoke, not the tagged DLQ/redrive drill or a load test.
+
 ## Tradeoffs and open work
 
 Point/segment matching is a prototype: GPS noise, map matching, parallel frontage roads, GPS spoofing, and sampling gaps can produce false tolls or missed crossings. Production systems need road/network context, confidence rules, correction workflows, audited tariff publishing, immutable billing, reconciliation, and field verification. The first point inside a zone is treated as an entry because the system has no prior location.
