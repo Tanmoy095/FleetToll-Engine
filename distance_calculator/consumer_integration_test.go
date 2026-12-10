@@ -14,6 +14,7 @@ import (
 
 	fleettollv1 "github.com/Tanmoy095/FleetToll-Engine/api/fleettoll/v1"
 	"github.com/Tanmoy095/FleetToll-Engine/distance_calculator/client"
+	"github.com/Tanmoy095/FleetToll-Engine/internal/kafkaredrive"
 	"github.com/Tanmoy095/FleetToll-Engine/types"
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"google.golang.org/grpc"
@@ -59,7 +60,7 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen for test aggregator gRPC: %v", err)
 	}
-	aggregated := make(chan types.Distance, 2)
+	aggregated := make(chan types.Distance, 3)
 	rpcServer := grpc.NewServer()
 	fleettollv1.RegisterAggregatorServiceServer(rpcServer, &recordingIntegrationAggregator{UnimplementedAggregatorServiceServer: fleettollv1.UnimplementedAggregatorServiceServer{}, aggregated: aggregated})
 	go func() { _ = rpcServer.Serve(listener) }()
@@ -83,40 +84,46 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 
 	first := types.OBUData{TenantID: types.LegacyTenantID, OBUID: 71, Latitude: 0, Longitude: 0}
 	second := types.OBUData{TenantID: types.LegacyTenantID, OBUID: 71, Latitude: 0, Longitude: 1}
-	produceTelemetry := func(data types.OBUData) error {
+	produceTelemetry := func(data types.OBUData) (*kafka.Message, error) {
 		payload, err := json.Marshal(data)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		delivery := make(chan kafka.Event, 1)
+		timestamp := time.Now().UTC().Truncate(time.Millisecond)
 		if err := producer.Produce(&kafka.Message{
 			TopicPartition: kafka.TopicPartition{Topic: &topic, Partition: kafka.PartitionAny},
 			Key:            []byte(strconv.Itoa(data.OBUID)),
 			Value:          payload,
+			Timestamp:      timestamp,
 		}, delivery); err != nil {
-			return err
+			return nil, err
 		}
 		select {
 		case event := <-delivery:
 			if message, ok := event.(*kafka.Message); ok {
-				return message.TopicPartition.Error
+				if message.TopicPartition.Error != nil {
+					return nil, message.TopicPartition.Error
+				}
+				return message, nil
 			}
-			return fmt.Errorf("unexpected Kafka delivery event %T", event)
+			return nil, fmt.Errorf("unexpected Kafka delivery event %T", event)
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
-	if err := produceTelemetry(first); err != nil {
+	firstRecord, err := produceTelemetry(first)
+	if err != nil {
 		t.Fatalf("produce first telemetry point: %v", err)
 	}
-	if err := produceTelemetry(second); err != nil {
+	if _, err := produceTelemetry(second); err != nil {
 		t.Fatalf("produce second telemetry point: %v", err)
 	}
 
 	runCtx, stop := context.WithCancel(ctx)
 	runDone := make(chan error, 1)
 	go func() { runDone <- consumer.Start(runCtx) }()
-	got := make([]types.Distance, 0, 2)
+	got := make([]types.Distance, 0, 3)
 	for len(got) < 2 {
 		select {
 		case distance := <-aggregated:
@@ -124,6 +131,47 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 		case <-ctx.Done():
 			stop()
 			t.Fatalf("timed out waiting for aggregator requests: received %d", len(got))
+		}
+	}
+	// Replay the first record's exact bytes and signed original coordinates to
+	// the separate topic. The consumer must restore the original aggregate ID.
+	redriveKey := []byte(os.Getenv("FLEETTOLL_REDRIVE_KEY"))
+	source := kafkaredrive.Source{
+		Topic: topic, Partition: firstRecord.TopicPartition.Partition,
+		Offset: int64(firstRecord.TopicPartition.Offset), TimestampUnixNano: firstRecord.Timestamp.UnixNano(),
+	}
+	headers, err := kafkaredrive.Headers(source, firstRecord.Key, firstRecord.Value, redriveKey)
+	if err != nil {
+		stop()
+		t.Fatalf("sign source metadata: %v", err)
+	}
+	redriveTopic := topic + ".redrive"
+	redriveDelivery := make(chan kafka.Event, 1)
+	if err := producer.Produce(&kafka.Message{
+		TopicPartition: kafka.TopicPartition{Topic: &redriveTopic, Partition: source.Partition},
+		Key:            firstRecord.Key, Value: firstRecord.Value, Timestamp: firstRecord.Timestamp, Headers: headers,
+	}, redriveDelivery); err != nil {
+		stop()
+		t.Fatalf("produce signed redrive: %v", err)
+	}
+	select {
+	case event := <-redriveDelivery:
+		message, ok := event.(*kafka.Message)
+		if !ok || message.TopicPartition.Error != nil {
+			stop()
+			t.Fatalf("signed redrive delivery failed: %v", event)
+		}
+	case <-ctx.Done():
+		stop()
+		t.Fatal("timed out publishing signed redrive")
+	}
+	for len(got) < 3 {
+		select {
+		case distance := <-aggregated:
+			got = append(got, distance)
+		case <-ctx.Done():
+			stop()
+			t.Fatalf("timed out waiting for redrive aggregation: received %d", len(got))
 		}
 	}
 	// The handler signals before the HTTP response is fully consumed by the
@@ -139,6 +187,9 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 	}
 	if got[1].OBUID != second.OBUID || got[1].Value < 111.19 || got[1].Value > 111.20 {
 		t.Errorf("second aggregate = %+v, want about 111.195 km for OBU %d", got[1], second.OBUID)
+	}
+	if got[2].EventID != got[0].EventID || got[2].Unix != got[0].Unix {
+		t.Errorf("redrive aggregate identity = %s/%d, want original %s/%d", got[2].EventID, got[2].Unix, got[0].EventID, got[0].Unix)
 	}
 }
 

@@ -30,4 +30,4 @@ This workflow is not a production control plane. Production hardening needs auth
 
 ## Verification
 
-Unit tests cover HMAC round-trip, key/payload/source tampering, malformed source, exact DLQ coordinate selection, aggregation-only eligibility and restoration of source event ID/timestamp in the consumer. The `integration` Kafka tests cover source/DLQ broker behavior; the signed redrive path still needs a real-broker integration test. Sandbox loopback restrictions can also prevent the non-tagged consumer package tests from opening their HTTP test listener.
+Unit tests cover HMAC round-trip, key/payload/source tampering, malformed source, exact DLQ coordinate selection, aggregation-only eligibility and restoration of source event ID/timestamp in the consumer. `TestKafkaConsumerProcessesRealTelemetryIntoAggregator` now also publishes a signed replay on the real redrive topic and checks aggregate event ID/timestamp. It compiles but needs execution against a real broker. Sandbox loopback restrictions can prevent consumer tests from opening their HTTP test listener.

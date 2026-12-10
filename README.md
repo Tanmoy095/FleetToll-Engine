@@ -154,7 +154,7 @@ GOCACHE=/tmp/fleettoll-go-cache make integration-kafka
 GOCACHE=/tmp/fleettoll-go-cache make integration-postgres
 ```
 
-The integration targets require the local Compose dependencies. The PostgreSQL tests exercise actual SQL and transaction behavior, not an in-memory substitute. gRPC transport tests open a real loopback TCP listener and run the generated client against the server adapter. `make integration-kafka` covers keyed publication, real consumer processing and DLQ quarantine. Provision the DLQ and redrive topics before starting the consumer.
+The integration targets require the local Compose dependencies. The PostgreSQL tests exercise actual SQL and transaction behavior, not an in-memory substitute. gRPC transport tests open a real loopback TCP listener and run the generated client against the server adapter. `make integration-kafka` covers keyed publication, real consumer processing, signed redrive identity restoration and DLQ quarantine. Provision the DLQ and redrive topics before starting the consumer.
 
 For the local broker, provision the default quarantine topic before starting the calculator:
 
@@ -214,7 +214,7 @@ These checks verify the feature in a local development environment; they are not
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go vet ./...` — passed.
 - Focused `go test ./internal/kafkaredrive ./scripts/dlq_redrive` — passed, including provenance tampering and DLQ record eligibility checks.
 - `go test ./distance_calculator` — unable to complete in this sandbox: test setup panicked when `httptest` tried to bind a loopback listener (`operation not permitted`). This is not a test assertion failure.
-- Kafka real-broker verification remains pending; Docker is unavailable and no broker is listening. Do not treat the signed redrive path as broker-verified.
+- A tagged real-broker test now exercises signed redrive identity/timestamp restoration through Kafka and the gRPC aggregator. It compiles, but execution remains pending because Docker is unavailable and no broker is listening. Do not treat the path as broker-verified.
 - No load test was run for bounded retry/DLQ. Backend work is ongoing, and no client-facing frontend is integrated yet.
 
 ### Local concurrent API probe

@@ -30,7 +30,7 @@ The operator name is environment-supplied, the audit is a local file, and the co
 
 ## Interview practice assignment
 
-Do this without changing production code first. Write a one-page incident note and then implement the test described below.
+Do this without changing production code first. Write a one-page incident note and inspect/run the tagged integration in `distance_calculator/consumer_integration_test.go`. The signed consumer replay scenario now exists; your job is to run it against a real broker, decide whether the aggregate event ID/timestamp assertions are sufficient, and extend it to verify the PostgreSQL ledger contributes once.
 
 ### Theory questions
 
@@ -43,7 +43,7 @@ Do this without changing production code first. Write a one-page incident note a
 
 ### Coding task
 
-Add a Kafka integration test that:
+Extend the Kafka integration test to prove the complete recovery behavior:
 
 1. Creates temporary input, DLQ and redrive topics with matching partition counts.
 2. Produces one valid telemetry record, forces the aggregate RPC to fail for the bounded retry count, and verifies the DLQ copy retains raw bytes/key and signed source coordinates.
