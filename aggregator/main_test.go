@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,8 +56,8 @@ func TestDashboardAssetsAreEmbeddedAndServed(t *testing.T) {
 			t.Fatalf("GET %s status = %d, want 200", path, recorder.Code)
 		}
 		if path == "/" {
-			if !strings.Contains(recorder.Body.String(), "FleetToll") || !strings.Contains(recorder.Body.String(), "Manage tenant vehicles") || recorder.Header().Get("Content-Security-Policy") == "" {
-				t.Fatal("dashboard response missing app title, fleet registry or content security policy")
+			if !strings.Contains(recorder.Body.String(), "FleetToll") || !strings.Contains(recorder.Body.String(), "Manage tenant vehicles") || !strings.Contains(recorder.Body.String(), "Geofences and tariffs") || recorder.Header().Get("Content-Security-Policy") == "" {
+				t.Fatal("dashboard response missing fleet/toll controls or content security policy")
 			}
 		}
 	}
@@ -126,6 +127,48 @@ func TestFleetVehicleRegistryCRUDAndTenantIsolation(t *testing.T) {
 	}
 }
 
+func TestTollZoneAPIRequiresTenantAndPostgresMode(t *testing.T) {
+	handler := newTestHTTPHandler(t, NewInvoiceAggregator(NewMemoryStore()))
+	request := func(method, path, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	if got := request(http.MethodGet, "/toll-zones", testTenantToken, ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "[]") {
+		t.Fatalf("list zones status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(http.MethodGet, "/toll-zones", testDeviceToken, ""); got.Code != http.StatusForbidden {
+		t.Fatalf("device zone read status=%d", got.Code)
+	}
+	if got := request(http.MethodPost, "/toll-zones", testTenantToken, `{"name":"Demo","geometry":{"type":"Polygon","coordinates":[]},"amountMinor":100,"currency":"BDT"}`); got.Code != http.StatusServiceUnavailable {
+		t.Fatalf("memory mode zone create status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(http.MethodGet, "/toll-assessments?obu=42", testDeviceToken, ""); got.Code != http.StatusForbidden {
+		t.Fatalf("device assessment read status=%d", got.Code)
+	}
+}
+
+func TestAggregateDistanceRejectsInvalidLocationBeforeStorage(t *testing.T) {
+	for name, point := range map[string]types.Distance{
+		"latitude out of range":  {TenantID: 1, EventID: "bad-lat", OBUID: 1, Value: 1, Unix: 1, Latitude: 91},
+		"longitude out of range": {TenantID: 1, EventID: "bad-lon", OBUID: 1, Value: 1, Unix: 1, Longitude: 181},
+		"nan latitude":           {TenantID: 1, EventID: "nan-lat", OBUID: 1, Value: 1, Unix: 1, Latitude: math.NaN()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := NewInvoiceAggregator(NewMemoryStore()).AggregateDistance(point); err == nil {
+				t.Fatal("invalid coordinates were accepted")
+			}
+		})
+	}
+}
+
 func TestTelemetryProxyForwardsAuthenticatedRequestToReceiverRoute(t *testing.T) {
 	var gotPath, gotAuthorization string
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +206,7 @@ func newTestHTTPHandler(t *testing.T, svc Aggregator) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newHTTPHandler(svc, keys, testServiceToken)
+	return newHTTPHandler(NewLoggingMiddleware(svc), keys, testServiceToken)
 }
 
 func setServiceAuth(req *http.Request) {
@@ -549,6 +592,18 @@ func (failingStore) ListVehicles(int64, int) ([]types.FleetVehicle, error) {
 	return nil, errors.New("storage unavailable")
 }
 func (failingStore) DeleteVehicle(int64, int) error { return errors.New("storage unavailable") }
+func (failingStore) CreateTollZone(int64, types.TollZoneCreate) (int64, error) {
+	return 0, errors.New("storage unavailable")
+}
+func (failingStore) ListTollZones(int64) ([]types.TollZone, error) {
+	return nil, errors.New("storage unavailable")
+}
+func (failingStore) ScheduleTollTariff(int64, types.TollTariffCreate) error {
+	return errors.New("storage unavailable")
+}
+func (failingStore) RecentTollAssessments(int64, int, int) ([]types.TollAssessment, error) {
+	return nil, errors.New("storage unavailable")
+}
 
 func TestAggregatorHTTPAuthorizationAndTenantIsolation(t *testing.T) {
 	svc := NewInvoiceAggregator(NewMemoryStore())

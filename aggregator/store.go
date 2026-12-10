@@ -38,7 +38,7 @@ func (s *MemoryStore) Insert(distance types.Distance) error {
 	defer s.mu.Unlock()
 	key := tenantEvent{tenantID: distance.TenantID, eventID: distance.EventID}
 	if previous, exists := s.events[key]; exists {
-		if previous.OBUID != distance.OBUID || previous.Value != distance.Value || previous.Unix != distance.Unix {
+		if previous.OBUID != distance.OBUID || previous.Value != distance.Value || previous.Unix != distance.Unix || previous.Latitude != distance.Latitude || previous.Longitude != distance.Longitude {
 			return ErrEventIDConflict
 		}
 		return nil
@@ -129,4 +129,20 @@ func (s *MemoryStore) DeleteVehicle(tenantID int64, obuID int) error {
 	}
 	delete(s.vehicles, key)
 	return nil
+}
+
+func (s *MemoryStore) CreateTollZone(int64, types.TollZoneCreate) (int64, error) {
+	return 0, ErrSpatialUnavailable
+}
+
+func (s *MemoryStore) ListTollZones(int64) ([]types.TollZone, error) {
+	return []types.TollZone{}, nil
+}
+
+func (s *MemoryStore) ScheduleTollTariff(int64, types.TollTariffCreate) error {
+	return ErrSpatialUnavailable
+}
+
+func (s *MemoryStore) RecentTollAssessments(int64, int, int) ([]types.TollAssessment, error) {
+	return []types.TollAssessment{}, nil
 }

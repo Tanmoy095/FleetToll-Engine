@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:15
+    image: postgis/postgis:15-3.7
     container_name: fleettoll-postgres
     ports:
       - "127.0.0.1:15432:5432"

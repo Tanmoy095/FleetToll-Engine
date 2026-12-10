@@ -32,13 +32,16 @@ func (s *grpcAggregatorServer) AggregateDistance(_ context.Context, request *fle
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
 	tenantID := effectiveGRPCTenantID(request.GetTenantId())
-	if tenantID <= 0 || !validEventID(request.GetEventId()) || !validGRPCOBUID(request.GetObuId()) || math.IsNaN(request.GetDistanceKm()) || math.IsInf(request.GetDistanceKm(), 0) || request.GetDistanceKm() < 0 || request.GetEventUnixNano() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "distance must include a valid event ID, positive OBU ID, non-negative finite value, and positive timestamp")
+	if tenantID <= 0 || !validEventID(request.GetEventId()) || !validGRPCOBUID(request.GetObuId()) || math.IsNaN(request.GetDistanceKm()) || math.IsInf(request.GetDistanceKm(), 0) || request.GetDistanceKm() < 0 || request.GetEventUnixNano() <= 0 || math.IsNaN(request.GetLatitude()) || math.IsInf(request.GetLatitude(), 0) || request.GetLatitude() < -90 || request.GetLatitude() > 90 || math.IsNaN(request.GetLongitude()) || math.IsInf(request.GetLongitude(), 0) || request.GetLongitude() < -180 || request.GetLongitude() > 180 {
+		return nil, status.Error(codes.InvalidArgument, "distance must include a valid event ID, OBU, coordinates, and timestamp")
 	}
-	distance := types.Distance{TenantID: tenantID, EventID: request.GetEventId(), OBUID: int(request.GetObuId()), Value: request.GetDistanceKm(), Unix: request.GetEventUnixNano()}
+	distance := types.Distance{TenantID: tenantID, EventID: request.GetEventId(), OBUID: int(request.GetObuId()), Value: request.GetDistanceKm(), Unix: request.GetEventUnixNano(), Latitude: request.GetLatitude(), Longitude: request.GetLongitude()}
 	if err := s.svc.AggregateDistance(distance); err != nil {
-		if errors.Is(err, ErrEventIDConflict) {
+		if errors.Is(err, ErrEventIDConflict) || errors.Is(err, ErrTollEventConflict) {
 			return nil, status.Error(codes.AlreadyExists, "event ID conflicts with an existing distance")
+		}
+		if errors.Is(err, ErrTollEventOutOfOrder) {
+			return nil, status.Error(codes.FailedPrecondition, "event time is older than the latest toll location")
 		}
 		return nil, status.Error(codes.Internal, "could not aggregate distance")
 	}

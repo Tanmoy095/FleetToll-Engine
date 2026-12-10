@@ -125,6 +125,9 @@ func newHTTPHandler(svc Aggregator, tenantKeys tenantauth.Authenticator, service
 	mux.Handle("/invoice/events", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetInvoiceEvents(svc))))
 	mux.Handle("/trips", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetTrips(svc))))
 	mux.Handle("/vehicles", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleFleetVehicles(svc))))
+	mux.Handle("/toll-zones", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleTollZones(svc))))
+	mux.Handle("/toll-tariffs", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleTollTariffs(svc))))
+	mux.Handle("/toll-assessments", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleTollAssessments(svc))))
 	mux.Handle("/api/telemetry", telemetryProxy())
 	mux.Handle("/assets/", dashboardAssets())
 	mux.HandleFunc("/", serveDashboard)
@@ -283,6 +286,168 @@ func handleFleetVehicles(svc Aggregator) http.HandlerFunc {
 	}
 }
 
+type tollZoneService interface {
+	CreateTollZone(int64, types.TollZoneCreate) (int64, error)
+	ListTollZones(int64) ([]types.TollZone, error)
+	ScheduleTollTariff(int64, types.TollTariffCreate) error
+	RecentTollAssessments(int64, int, int) ([]types.TollAssessment, error)
+}
+
+func tollServiceFrom(w http.ResponseWriter, r *http.Request, svc Aggregator) (tenantauth.Principal, tollZoneService, bool) {
+	principal, ok := tenantauth.PrincipalFromContext(r.Context())
+	if !ok || principal.Role != tenantauth.RoleTenant {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant credential required"})
+		return tenantauth.Principal{}, nil, false
+	}
+	service, ok := svc.(tollZoneService)
+	if !ok {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "PostGIS toll service requires PostgreSQL mode"})
+		return tenantauth.Principal{}, nil, false
+	}
+	return principal, service, true
+}
+
+func handleTollZones(svc Aggregator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, service, ok := tollServiceFrom(w, r, svc)
+		if !ok {
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			zones, err := service.ListTollZones(principal.TenantID)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not retrieve toll zones"})
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, zones)
+		case http.MethodPost:
+			if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+				writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			var input types.TollZoneCreate
+			if err := decoder.Decode(&input); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid toll-zone body"})
+				return
+			}
+			var trailing any
+			if decoder.Decode(&trailing) != io.EOF {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "body must contain one JSON object"})
+				return
+			}
+			zoneID, err := service.CreateTollZone(principal.TenantID, input)
+			switch {
+			case errors.Is(err, ErrInvalidTollGeometry):
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "geometry must be a valid Polygon or MultiPolygon in GeoJSON"})
+			case errors.Is(err, ErrTollZoneExists):
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "zone name already exists"})
+			case errors.Is(err, ErrSpatialUnavailable):
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "PostGIS toll service requires PostgreSQL mode"})
+			case errors.Is(err, ErrInvalidTollZone):
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid toll zone name or tariff"})
+			case err != nil:
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create toll zone"})
+			default:
+				writeJSON(w, http.StatusCreated, map[string]int64{"zoneID": zoneID})
+			}
+		default:
+			writeMethodNotAllowed(w, "GET, POST")
+		}
+	}
+}
+
+func handleTollTariffs(svc Aggregator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		principal, service, ok := tollServiceFrom(w, r, svc)
+		if !ok {
+			return
+		}
+		if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+			writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var input types.TollTariffCreate
+		if err := decoder.Decode(&input); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid toll-tariff body"})
+			return
+		}
+		var trailing any
+		if decoder.Decode(&trailing) != io.EOF {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "body must contain one JSON object"})
+			return
+		}
+		err := service.ScheduleTollTariff(principal.TenantID, input)
+		switch {
+		case errors.Is(err, ErrTollTariffOverlap):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "tariff period overlaps an existing tariff"})
+		case errors.Is(err, ErrTollZoneNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "toll zone not found"})
+		case errors.Is(err, ErrSpatialUnavailable):
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "PostGIS toll service requires PostgreSQL mode"})
+		case errors.Is(err, ErrInvalidTollTariff):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid toll tariff"})
+		case err != nil:
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not schedule tariff"})
+		default:
+			writeJSON(w, http.StatusCreated, map[string]string{"status": "scheduled"})
+		}
+	}
+}
+
+func handleTollAssessments(svc Aggregator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		principal, service, ok := tollServiceFrom(w, r, svc)
+		if !ok {
+			return
+		}
+		values, ok := r.URL.Query()["obu"]
+		if !ok || len(values) != 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "exactly one OBU ID is required"})
+			return
+		}
+		obuID, err := strconv.Atoi(values[0])
+		if err != nil || obuID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "OBU ID must be a positive integer"})
+			return
+		}
+		if !principal.AllowsOBU(obuID) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "OBU ID is outside credential scope"})
+			return
+		}
+		limit := 25
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			limit, err = strconv.Atoi(raw)
+			if err != nil || limit < 1 || limit > 100 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be between 1 and 100"})
+				return
+			}
+		}
+		items, err := service.RecentTollAssessments(principal.TenantID, obuID, limit)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not retrieve toll assessments"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, items)
+	}
+}
+
 func handleGetInvoiceEvents(svc Aggregator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -422,7 +587,7 @@ func handleAggregate(svc Aggregator) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request body must contain one JSON object"})
 			return
 		}
-		if distance.TenantID <= 0 || !validEventID(distance.EventID) || distance.OBUID <= 0 || math.IsNaN(distance.Value) || math.IsInf(distance.Value, 0) || distance.Value < 0 || distance.Unix <= 0 {
+		if distance.TenantID <= 0 || !validEventID(distance.EventID) || distance.OBUID <= 0 || math.IsNaN(distance.Value) || math.IsInf(distance.Value, 0) || distance.Value < 0 || distance.Unix <= 0 || math.IsNaN(distance.Latitude) || math.IsInf(distance.Latitude, 0) || distance.Latitude < -90 || distance.Latitude > 90 || math.IsNaN(distance.Longitude) || math.IsInf(distance.Longitude, 0) || distance.Longitude < -180 || distance.Longitude > 180 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "distance must include an event ID, positive OBU ID, non-negative finite value, and positive timestamp"})
 			return
 		}

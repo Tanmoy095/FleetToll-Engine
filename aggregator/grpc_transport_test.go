@@ -9,6 +9,7 @@ import (
 
 	fleettollv1 "github.com/Tanmoy095/FleetToll-Engine/api/fleettoll/v1"
 	"github.com/Tanmoy095/FleetToll-Engine/internal/tenantauth"
+	"github.com/Tanmoy095/FleetToll-Engine/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -17,7 +18,8 @@ import (
 
 func TestGRPCAggregatorRoundTripAndReplay(t *testing.T) {
 	store := NewMemoryStore()
-	listener, server, conn := startGRPCTestServer(t, NewInvoiceAggregator(store))
+	svc := NewInvoiceAggregator(store)
+	listener, server, conn := startGRPCTestServer(t, svc)
 	defer listener.Close()
 	defer server.Stop()
 	defer conn.Close()
@@ -25,7 +27,7 @@ func TestGRPCAggregatorRoundTripAndReplay(t *testing.T) {
 	ctx := tenantauth.WithServiceToken(context.Background(), testServiceToken)
 
 	const largeOBUID int64 = 1<<31 + 7
-	request := &fleettollv1.AggregateDistanceRequest{EventId: "topic:0:12", ObuId: largeOBUID, DistanceKm: 4.25, EventUnixNano: 1700000000000000000}
+	request := &fleettollv1.AggregateDistanceRequest{EventId: "topic:0:12", ObuId: largeOBUID, DistanceKm: 4.25, EventUnixNano: 1700000000000000000, Latitude: 23.7806, Longitude: 90.4074}
 	for attempt := 0; attempt < 2; attempt++ {
 		if _, err := client.AggregateDistance(ctx, request); err != nil {
 			t.Fatalf("AggregateDistance() error = %v", err)
@@ -37,6 +39,10 @@ func TestGRPCAggregatorRoundTripAndReplay(t *testing.T) {
 	}
 	if invoice.GetTotalDistanceKm() != 4.25 || invoice.GetObuId() != largeOBUID {
 		t.Fatalf("invoice = %+v, want OBU %d with 4.25 km", invoice, largeOBUID)
+	}
+	events, err := svc.(*InvoiceAggregator).RecentEvents(types.LegacyTenantID, int(largeOBUID), 10)
+	if err != nil || len(events) != 1 || events[0].Latitude != 23.7806 || events[0].Longitude != 90.4074 {
+		t.Fatalf("stored coordinate event=%+v err=%v", events, err)
 	}
 }
 

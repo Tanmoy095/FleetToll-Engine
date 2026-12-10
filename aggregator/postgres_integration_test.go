@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -83,8 +84,8 @@ func TestPostgresStoreReturnsRecentEventsScopedAndOrdered(t *testing.T) {
 	baseID := fmt.Sprintf("recent-events:%d", time.Now().UnixNano())
 	events := []types.Distance{
 		{TenantID: 1, EventID: baseID + ":old", OBUID: obuID, Value: 1, Unix: 100},
-		{TenantID: 1, EventID: baseID + ":new", OBUID: obuID, Value: 2, Unix: 300},
 		{TenantID: 1, EventID: baseID + ":middle", OBUID: obuID, Value: 3, Unix: 200},
+		{TenantID: 1, EventID: baseID + ":new", OBUID: obuID, Value: 2, Unix: 300},
 		{TenantID: 2, EventID: baseID + ":other-tenant", OBUID: obuID, Value: 99, Unix: 400},
 	}
 	for _, event := range events {
@@ -96,7 +97,7 @@ func TestPostgresStoreReturnsRecentEventsScopedAndOrdered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].EventID != events[1].EventID || got[1].EventID != events[2].EventID {
+	if len(got) != 2 || got[0].EventID != events[2].EventID || got[1].EventID != events[1].EventID {
 		t.Fatalf("recent events = %+v, want newest tenant-1 events in descending event time", got)
 	}
 }
@@ -291,5 +292,136 @@ func TestPostgresFleetVehicleCRUDIsTenantScoped(t *testing.T) {
 	}
 	if err := store.DeleteVehicle(tenantID, obuID); !errors.Is(err, ErrVehicleNotFound) {
 		t.Fatalf("missing delete error = %v, want ErrVehicleNotFound", err)
+	}
+}
+
+func TestPostgresTollAssessmentUsesCoveredGeometryAndEventTimeTariff(t *testing.T) {
+	dsn := os.Getenv("DATABASE_TEST_URL")
+	if dsn == "" {
+		t.Skip("set DATABASE_TEST_URL to run against PostgreSQL with PostGIS")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	pool, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tenantID := time.Now().UnixNano()
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants (tenant_id,tenant_name) VALUES ($1,$2)`, tenantID, fmt.Sprintf("toll-%d", tenantID)); err != nil {
+		t.Fatal(err)
+	}
+	secondTenant := tenantID + 1
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants (tenant_id,tenant_name) VALUES ($1,$2)`, secondTenant, fmt.Sprintf("toll-%d", secondTenant)); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPostgresStore(pool)
+	svc := NewInvoiceAggregator(store).(*InvoiceAggregator)
+	geometry := json.RawMessage(`{"type":"Polygon","coordinates":[[[90.4,23.77],[90.42,23.77],[90.42,23.79],[90.4,23.79],[90.4,23.77]]]}`)
+	start := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	zoneID, err := svc.CreateTollZone(tenantID, types.TollZoneCreate{Name: "Dhaka demo zone", Geometry: geometry, VehicleType: "*", AmountMinor: 500, Currency: "BDT", EffectiveFrom: start})
+	if err != nil {
+		t.Fatalf("create toll zone: %v", err)
+	}
+	if _, err := svc.CreateTollZone(tenantID, types.TollZoneCreate{Name: "bad zone", Geometry: json.RawMessage(`{"type":"Polygon","coordinates":[[[0,0],[1,1],[1,0],[0,1],[0,0]]]}`), AmountMinor: 10, Currency: "BDT", EffectiveFrom: start}); !errors.Is(err, ErrInvalidTollGeometry) {
+		t.Fatalf("invalid polygon error = %v", err)
+	}
+	if err := store.CreateVehicle(types.FleetVehicle{TenantID: tenantID, OBUID: 777, DisplayName: "Toll truck", VehicleType: "truck"}); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	if err := svc.ScheduleTollTariff(tenantID, types.TollTariffCreate{ZoneID: zoneID, VehicleType: "truck", AmountMinor: 750, Currency: "BDT", EffectiveFrom: future}); err != nil {
+		t.Fatalf("schedule truck tariff: %v", err)
+	}
+	if err := svc.ScheduleTollTariff(tenantID, types.TollTariffCreate{ZoneID: zoneID, VehicleType: "truck", AmountMinor: 900, Currency: "BDT", EffectiveFrom: future.Add(-time.Minute)}); !errors.Is(err, ErrTollTariffOverlap) {
+		t.Fatalf("overlapping tariff error = %v", err)
+	}
+	baseEventTime := start.Add(time.Minute).UnixNano()
+	inside := types.Distance{TenantID: tenantID, EventID: fmt.Sprintf("toll-inside:%d", tenantID), OBUID: 777, Value: 1, Unix: baseEventTime, Latitude: 23.78, Longitude: 90.4}
+	if err := svc.AggregateDistance(inside); err != nil {
+		t.Fatalf("assess boundary point: %v", err)
+	}
+	if err := svc.AggregateDistance(inside); err != nil {
+		t.Fatalf("idempotent toll replay: %v", err)
+	}
+	stayInside := inside
+	stayInside.EventID = fmt.Sprintf("toll-stay:%d", tenantID)
+	stayInside.Longitude = 90.41
+	stayInside.Unix = inside.Unix
+	if err := svc.AggregateDistance(stayInside); err != nil {
+		t.Fatalf("process point while remaining inside: %v", err)
+	}
+	outside := inside
+	outside.EventID = fmt.Sprintf("toll-outside:%d", tenantID)
+	outside.Longitude = 90.43
+	outside.Unix += 2
+	if err := svc.AggregateDistance(outside); err != nil {
+		t.Fatalf("process outside point: %v", err)
+	}
+	futureEvent := inside
+	futureEvent.EventID = fmt.Sprintf("toll-future:%d", tenantID)
+	futureEvent.Unix = future.Add(time.Hour).UnixNano()
+	futureEvent.Longitude = 90.41
+	if err := svc.AggregateDistance(futureEvent); err != nil {
+		t.Fatalf("assess future tariff: %v", err)
+	}
+	exitEvent := futureEvent
+	exitEvent.EventID = fmt.Sprintf("toll-exit:%d", tenantID)
+	exitEvent.Unix = futureEvent.Unix + 1
+	exitEvent.Longitude = 90.43
+	if err := svc.AggregateDistance(exitEvent); err != nil {
+		t.Fatalf("process toll-zone exit: %v", err)
+	}
+	crossingEvent := exitEvent
+	crossingEvent.EventID = fmt.Sprintf("toll-crossing:%d", tenantID)
+	crossingEvent.Unix = exitEvent.Unix + 1
+	crossingEvent.Longitude = 90.39
+	if err := svc.AggregateDistance(crossingEvent); err != nil {
+		t.Fatalf("assess segment crossing: %v", err)
+	}
+	if err := svc.AggregateDistance(crossingEvent); err != nil {
+		t.Fatalf("replay crossing event: %v", err)
+	}
+	lateEvent := inside
+	lateEvent.EventID = fmt.Sprintf("toll-late:%d", tenantID)
+	lateEvent.Unix = inside.Unix + 1
+	if err := svc.AggregateDistance(lateEvent); !errors.Is(err, ErrTollEventOutOfOrder) {
+		t.Fatalf("late toll event error = %v", err)
+	}
+	events, err := svc.RecentEvents(tenantID, 777, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.EventID == lateEvent.EventID {
+			t.Fatalf("late event committed despite rejection: %+v", event)
+		}
+	}
+	items, err := svc.RecentTollAssessments(tenantID, 777, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("assessments=%+v, want boundary, re-entry, and segment crossing only", items)
+	}
+	amounts := map[string]int64{}
+	for _, item := range items {
+		amounts[item.EventID] = item.AmountMinor
+	}
+	if amounts[inside.EventID] != 500 || amounts[futureEvent.EventID] != 750 || amounts[crossingEvent.EventID] != 750 {
+		t.Fatalf("assessed amounts = %+v", amounts)
+	}
+	other, err := svc.RecentTollAssessments(secondTenant, 777, 10)
+	if err != nil || len(other) != 0 {
+		t.Fatalf("other-tenant assessments=%+v err=%v", other, err)
+	}
+	zones, err := svc.ListTollZones(tenantID)
+	if err != nil || len(zones) != 1 || zones[0].ZoneID != zoneID || string(zones[0].Geometry) == "" {
+		t.Fatalf("zones=%+v err=%v", zones, err)
+	}
+	conflict := inside
+	conflict.Latitude = 23.785
+	if err := svc.AggregateDistance(conflict); !errors.Is(err, ErrEventIDConflict) {
+		t.Fatalf("changed event location error = %v", err)
 	}
 }
