@@ -1,10 +1,10 @@
 # Feature 11 — Client dashboard and authenticated telemetry API
 
-**Status:** implemented for existing telemetry/distance capabilities; Kafka-backed browser end-to-end run pending.
+**Status:** historical implementation guide. The original embedded layout was separated into `frontend/` by Feature 16; current setup and tests are documented there.
 
 ## What a client can do
 
-At `http://localhost:3000/`, a tenant operator can enter configured tenant and device credentials, choose an OBU, submit GPS points, view a prototype distance/amount summary, and inspect recent distance ledger events. The dashboard is embedded in the aggregator binary and works without a frontend package manager or external CDN.
+The current dashboard is at `http://localhost:5173/`. See [Feature 16](16-separate-frontend.md) for the separate frontend server, proxy boundary and current verification. This guide preserves the original API/client behavior and implementation history.
 
 ## Request flow
 
@@ -16,15 +16,14 @@ At `http://localhost:3000/`, a tenant operator can enter configured tenant and d
 
 ## Important implementation points
 
-- `aggregator/dashboard.go` embeds assets, sets the dashboard CSP, serves the root page and restricts reverse proxying to one configured receiver target/path.
-- `aggregator/ui/` contains the responsive browser interface. It keeps tokens in JavaScript memory, clears the password fields after use, and uses `textContent` for event IDs rather than injecting server strings as HTML.
+- Current UI files are in `frontend/`, with static serving and allowlisted API proxying in `frontend/server.mjs`.
 - `data_receiver/main.go` adds strict, authenticated HTTP telemetry ingestion that shares the validation and producer behavior of WebSocket ingestion.
 - `aggregator/main.go` exposes a tenant-scoped event-history route; `aggregator/store.go` and `aggregator/postgres_store.go` provide deterministic bounded reads.
 - `/invoice/events` is ordered by event timestamp and event ID, and its SQL predicate includes tenant and OBU.
 
 ## Business and scope
 
-This makes the existing telemetry-to-distance slice demonstrable to an interviewer. The displayed amount is the current prototype `10 × distance` estimate; the system has no toll-zone geospatial assessment, configurable pricing, immutable monetary ledger, or external statement reconciliation. The UI does not claim those features.
+The original UI first exposed telemetry-to-distance. The current client also exposes prototype toll zone/tariff administration and assessment history; financial invoices and reconciliation remain unimplemented and are not represented as available workflows.
 
 ## Verification evidence
 

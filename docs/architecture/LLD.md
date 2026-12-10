@@ -1,6 +1,6 @@
 # FleetToll Engine low-level design
 
-**Status:** documents the current Go implementation as of 2026-12-10, including prototype bearer authentication, tenant-scoped PostgreSQL persistence, event-time trip lifecycle, fleet metadata CRUD, PostGIS toll assessment, bounded Kafka retries, signed DLQ inspection/redrive, and an embedded dashboard.
+**Status:** documents the current implementation as of 2026-12-11: Go backend APIs, prototype bearer authentication, tenant-scoped PostgreSQL persistence, event-time trip lifecycle, fleet metadata CRUD, PostGIS toll assessment, bounded Kafka retries, signed DLQ inspection/redrive, and a separate Node static frontend/API proxy.
 
 ## Package map
 
@@ -11,6 +11,7 @@
 | `distance_calculator` | `CalculatorServicer`, `CalculatorService`, `PostgresCalculator`, `kafkaConsumer`, `kafkaMessageReader` | Calculate distance, persist trip baseline and inbox when configured, poll/commit Kafka |
 | `distance_calculator/client` | `GRPCClient` | Send tenant-qualified distance through authenticated protobuf/gRPC |
 | `aggregator` | `Aggregator`, `InvoiceAggregator`, `MemoryStore`, `PostgresStore` | Validate and persist distance totals, serve invoice/history/trip/fleet APIs |
+| `frontend` | `server.mjs`, `index.html`, `assets/*` | Serve the standalone browser application and proxy an explicit allowlist of same-origin API routes to the Go backend |
 
 The module path is `github.com/Tanmoy095/FleetToll-Engine`. The application uses composition and small interfaces at the receiver producer and Kafka consumer seams so unit tests can verify behavior without replacing real infrastructure integration tests.
 
@@ -66,6 +67,7 @@ Current edge behavior:
 
 - Broker poll timeout is expected and retries the loop.
 - Other broker read errors stop the process.
+- `ErrUnknownTopicOrPart` is retried at 250 ms intervals up to 20 times so newly provisioned topic metadata can propagate. The wait is context-cancelable; the consumer returns an error after the bounded retry window if the topic remains absent. A successful record read resets the retry counter.
 - Aggregation gets three attempts with 100 ms then 200 ms context-aware waits. The calculation and event identity are created once and reused for every attempt.
 - The receiver stamps Kafka records at ingestion; the consumer copies the Kafka timestamp into `Distance.Unix` so redelivery does not alter the aggregate tuple. Timestamp-less legacy records use deterministic sentinel `1` nanosecond after epoch.
 - After malformed JSON, calculation/out-of-order failure, or exhausted RPC retries, `kafkaDeadLetterPublisher` writes the original key and raw payload to `KAFKA_DLQ_TOPIC` (default `obudata.dlq`) with HMAC-signed source topic/partition/offset/timestamp, bound to the original key and payload, plus processing-error headers. `run` commits the source offset only after the per-message delivery event succeeds; a failed or timed-out DLQ write leaves the source uncommitted and stops the consumer.
@@ -73,7 +75,8 @@ Current edge behavior:
 - After three gRPC failures, the record is sent to DLQ; PostgreSQL mode replays the saved distance and the tenant-scoped aggregate ledger handles an ambiguous RPC outcome idempotently.
 - `GET /invoice/events?obu=<id>&limit=<1..100>` returns recent tenant-scoped distance events ordered by event timestamp then event ID. PostgreSQL uses a bounded query; memory mode sorts matching event values before limiting.
 - `GET /trips?obu=<id>&limit=<1..100>` returns tenant-scoped trips ordered newest first. Trip lifecycle is PostgreSQL-only; volatile mode returns an empty list.
-- The aggregator serves embedded assets at `/`. Its narrow `/api/telemetry` reverse proxy forwards requests to the configured receiver's authenticated `POST /telemetry` handler; the destination cannot be selected by the HTTP caller.
+- The aggregator does not serve frontend assets. `frontend/server.mjs` serves static files and maps an explicit `/api/*` allowlist to backend endpoints; it forwards Authorization, query and JSON body, rejects unlisted paths/methods and does not enable cross-origin access.
+- The backend `/api/telemetry` reverse proxy forwards to the configured receiver's authenticated `POST /telemetry` handler; the destination cannot be selected by the HTTP caller.
 - gRPC success followed by a commit error can cause replay; event identity lets both durable stores detect the repeat.
 - Cancellation can cancel an in-flight RPC, but current store interfaces do not propagate its context to SQL; the event remains uncommitted and the RPC outcome may be ambiguous.
 

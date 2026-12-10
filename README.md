@@ -19,10 +19,10 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 | Internal aggregation RPC | Implemented | Versioned Protocol Buffers contract and gRPC client/server; the Kafka calculator uses gRPC, while HTTP remains for the current demo API |
 | Toll zones and pricing | Implemented prototype | Tenant-scoped PostGIS polygons, event-time tariffs, entry/crossing assessment and dashboard configuration/history; requires PostGIS-enabled PostgreSQL |
 | Identity and tenant authorization | Implemented prototype | Device and tenant bearer credentials; tenant-scoped calculator state, distance ledger, invoice lookup, Kafka key and internal service RPC; provisioning and production identity remain manual |
-| Kafka retry and dead-letter recovery | Implemented; real-broker verification pending | Bounded aggregation retries, DLQ quarantine, signed source provenance, preview-first inspection and controlled replay to a separate topic; Kafka integration is pending |
+| Kafka retry and dead-letter recovery | Implemented; local broker integration passed | Bounded aggregation retries, DLQ quarantine, signed source provenance, preview-first inspection and controlled replay; tagged producer/consumer/redrive/DLQ tests passed against local Kafka on 2026-12-11; sustained workload and production ACLs remain unverified |
 | Toll assessment | Implemented prototype | Integer-minor-unit charge snapshots with replay protection; GPS segment matching can misclassify road usage and is not financial billing |
 | Financial invoices and reconciliation | Planned | Immutable invoices, corrections, payment collection and external statement matching are not implemented |
-| Client-facing demo dashboard | Implemented for current backend | Embedded responsive UI manages tenant fleet metadata, publishes authenticated telemetry, and reads invoice totals, events, trips, toll zones, tariffs and assessment history; full local telemetry flow was exercised through Kafka, receiver, calculator, gRPC and PostGIS on 2026-12-11 |
+| Client-facing demo frontend | Implemented as a separate Node project | `frontend/` owns HTML, CSS, JavaScript, static serving and an allowlisted same-origin API proxy; feature set includes fleet metadata, telemetry, distance totals/events, trips, toll zones, tariffs and assessments |
 | Tracing, metrics and dashboards | Planned | Not implemented |
 | Large-scale workload | Partial | Historical API probes exist; current DLQ/tenant-auth broker behavior and 1,000-device workload are not verified |
 
@@ -31,14 +31,17 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 ```mermaid
 flowchart LR
   Device[Vehicle device + credential] -->|WebSocket JSON + bearer auth| Receiver[Receiver]
-  Client[Client dashboard] -->|same-origin telemetry proxy| Receiver
-  Client -->|tenant-authenticated invoice/history| Aggregator[Aggregator]
+  Browser[Browser] --> Frontend[Standalone frontend server]
+  Frontend -->|allowlisted same-origin API proxy| Aggregator[Aggregator API]
+  Frontend -->|telemetry API| Aggregator
+  Aggregator -->|authenticated telemetry proxy| Receiver[Receiver]
+  Frontend -->|tenant-authenticated reads| Aggregator
   Receiver -->|Kafka record keyed by tenant/OBU| Kafka[(Kafka)]
   Kafka -->|topic:partition:offset| Calculator[Distance calculator]
   Calculator -->|inbox + trip state transaction| DB[(PostgreSQL)]
   Calculator -->|gRPC distance + event ID| Aggregator[Aggregator]
   Aggregator -->|tenant + event unique ledger| DB
-  Aggregator -->|tenant-authenticated| Invoice[GET /invoice]
+  Aggregator -->|tenant-authenticated| Invoice[Invoice, fleet, trip and toll APIs]
   Calculator -->|commit after gRPC success| Kafka
   Calculator -->|quarantine after bounded failure| DLQ[(Kafka DLQ)]
   Operator[Operator CLI] -->|preview / approved replay| Redrive[(Kafka redrive topic)]
@@ -67,7 +70,8 @@ The internal Kafka-to-aggregator call uses gRPC with a versioned Protocol Buffer
 ## Repository layout
 
 ```text
-aggregator/                 HTTP API, gRPC RPC adapter, invoice service and stores
+aggregator/                 Backend HTTP API, gRPC RPC adapter, invoice service and stores
+frontend/                   Separate static client and allowlisted API proxy (Node built-ins only)
 api/fleettoll/v1/           Protobuf source contract and generated Go bindings
 data_receiver/              WebSocket endpoint and Kafka producer
 distance_calculator/        Kafka consumer, Haversine calculation, PostgreSQL inbox/state
@@ -81,7 +85,7 @@ docs/security/              Local security reviews and remaining risks
 
 ## Run locally
 
-Requirements: Go 1.21+, Docker Compose and a local network that permits loopback tests. Compose starts Kafka/Zookeeper and PostgreSQL; the Go services run in separate terminals. The aggregator serves the dashboard at `http://localhost:3000/`.
+Requirements: Go 1.21+, Node.js 18+, Docker Compose and a local network that permits loopback services. Compose starts Kafka/Zookeeper and PostGIS PostgreSQL; backend services and the standalone frontend run as separate processes. Open `http://localhost:5173/` for the browser UI; backend APIs are on `http://localhost:3000/` and gRPC is loopback-only on port 3001.
 
 ```bash
 docker compose up -d broker postgres
@@ -110,8 +114,17 @@ export DATABASE_URL='postgres://fleettoll:fleetdev@localhost:15432/fleettoll?ssl
 Then start each service:
 
 ```bash
-go run ./aggregator -listenaddr :3000 -grpc-listenaddr 127.0.0.1:3001
+go run ./aggregator -listenaddr 127.0.0.1:3000 -grpc-listenaddr 127.0.0.1:3001
 ```
+
+In a separate terminal, start the frontend. It serves only `frontend/` assets and proxies an explicit allowlist of API routes to the backend; it does not bundle or compile the Go server.
+
+```bash
+cd frontend
+npm start
+```
+
+Open [http://localhost:5173/](http://localhost:5173/). Set `FLEETTOLL_API_TARGET` in the frontend process only when the backend listens somewhere other than `http://127.0.0.1:3000`.
 
 ```bash
 KAFKA_BROKERS=localhost:9092 KAFKA_TOPIC=obudata AGGREGATOR_GRPC_TARGET=127.0.0.1:3001 go run ./distance_calculator
@@ -125,7 +138,7 @@ Each service process must receive the required environment variables; export the
 
 The `FLEETTOLL_TENANT_API_KEYS` JSON supports `device` credentials with an explicit `obu_ids` allowlist and `tenant` credentials for invoice reads. In PostgreSQL mode the configured tenant IDs must already exist in `tenants`; migration seeds tenant 1 as `legacy-local`. Provision additional tenants with an authorized operational process (currently manual SQL). Send the device token as `Authorization: Bearer ...` during the WebSocket handshake. The client frame must not include `tenantID`; the receiver assigns it from the credential.
 
-The client dashboard also accepts one device token and one tenant token from the configured credential set. It keeps them in page memory and clears the password fields after connection. The device credential publishes a location to the authenticated HTTP ingestion endpoint through the aggregator's same-origin proxy; the aggregator then reads `/invoice`, `/invoice/events` and `/trips` using the tenant credential. Event and trip lists are bounded to 100 rows per request. Trip history is available in PostgreSQL mode. The dashboard is a demo client, not a replacement for a production identity/session system.
+The frontend accepts one device token and one tenant token from the configured credential set. It keeps them in page memory and clears the password fields after connection. Browser calls stay same-origin to the frontend server, which proxies an explicit API allowlist; the backend's telemetry route forwards the device-authenticated request to the receiver. Tenant reads cover `/invoice`, `/invoice/events`, `/trips`, `/vehicles`, `/toll-zones` and `/toll-assessments`. Event and trip lists are bounded. This demo frontend does not replace a production identity/session system. Financial invoices, reconciliation, device provisioning and DLQ operator administration are not implemented as browser features.
 
 Example telemetry frame:
 
@@ -153,6 +166,9 @@ The first point initializes a baseline and contributes zero kilometers. Later po
 | `FLEETTOLL_REDRIVE_KEY` | required | Shared random key of at least 32 bytes used to sign and verify original source metadata |
 | `FLEETTOLL_REDRIVE_OPERATOR` | required for CLI | Operator identifier written to the local JSONL audit file |
 | `DATA_RECEIVER_HTTP_TARGET` | `http://127.0.0.1:30000` | Receiver destination for dashboard telemetry proxy; caller cannot override it |
+| `FLEETTOLL_API_TARGET` | `http://127.0.0.1:3000` | Backend API origin used by the standalone `frontend/server.mjs` reverse proxy |
+| `FRONTEND_HOST` | `127.0.0.1` | Frontend bind address |
+| `FRONTEND_PORT` | `5173` | Frontend HTTP port |
 | `DATABASE_URL` | unset | Enables durable calculator and aggregator PostgreSQL mode |
 | `AGGREGATOR_GRPC_TARGET` | `127.0.0.1:3001` | Internal gRPC target used by the distance calculator |
 | `FLEETTOLL_TENANT_API_KEYS` | required | JSON array of tenant/device credentials; tokens must have at least 32 bytes |
@@ -234,10 +250,11 @@ These checks verify the feature in a local development environment; they are not
 - Full `go test ./...`, `go test -race ./...` and `go vet ./...` — passed after adding HTTP telemetry ingestion, invoice event history and the dashboard. Race builds emit non-fatal macOS `LC_DYSYMTAB` linker warnings.
 - PostgreSQL integration tests — passed against isolated temporary database `fleettoll_verify`; includes tenant-scoped event ordering, trip idle-gap split, replay, late-point rejection, trip-history query, fleet CRUD, duplicate rejection and tenant isolation.
 - Dashboard asset/CSP, proxy forwarding, authenticated receiver ingestion, event-history, trip-history and tenant fleet CRUD tests — passed.
-- Tagged Kafka tests compile, including signed redrive identity restoration. The current browser-to-assessment happy path was exercised against local Kafka 4.0.0 on 2026-12-11; the full tagged DLQ/redrive recovery suite and sustained broker workload remain unverified.
+- Tagged producer, consumer, signed-redrive identity restoration and malformed-record DLQ tests passed against local Kafka 4.0.0 on 2026-12-11. This does not establish sustained workload capacity, broker-outage recovery or production ACL behavior.
 - Current toll checkpoint (2026-12-10): `go test ./...`, `go test -race ./...`, `go vet ./...`, fresh-database tagged PostgreSQL/PostGIS integration (`fleettoll_postgis_verify2`), JavaScript syntax validation and `git diff --check` passed. Race linking emitted non-fatal macOS `LC_DYSYMTAB` warnings.
 - HTTP smoke: PostgreSQL-mode dashboard served HTML; missing credentials received 401; zone create/list returned 201/200; tariff scheduling returned 201; assessment history returned 200.
-- End-to-end local happy path (2026-12-11): dashboard telemetry proxy returned 202; Kafka delivered a keyed event; calculator persisted trip/inbox state and called authenticated gRPC; PostGIS assessment history returned the expected 500 BDT charge for the demo zone. The tagged DLQ/redrive recovery suite, performance/load and full failure matrix remain unverified. Financial billing and reconciliation remain incomplete. Fleet registration does not provision device credentials or change OBU allowlists.
+- End-to-end local happy path (2026-12-11): dashboard telemetry proxy returned 202; Kafka delivered a keyed event; calculator persisted trip/inbox state and called authenticated gRPC; PostGIS assessment history returned the expected 500 BDT charge for the demo zone. The tagged DLQ/redrive suite passed; performance/load and the broader outage failure matrix remain unverified. Financial billing and reconciliation remain incomplete. Fleet registration does not provision device credentials or change OBU allowlists.
+- Frontend separation checkpoint: UI assets now live only under `frontend/`; backend root and `/assets/*` return 404. `node --test frontend/server.test.mjs` verifies static content/CSP, API allowlist, proxy auth/query/body forwarding, method rejection and traversal handling. API browser calls are proxied same-origin without adding backend CORS.
 
 ### Local concurrent API probe
 
@@ -253,7 +270,7 @@ On 2026-11-15, the final PostgreSQL-backed local run accepted 1,000/1,000 reques
 
 ## Engineering decisions and learning
 
-The [documentation index](docs/README.md) links the current design, security reviews and learning path. The current design, security limits and trade-offs are documented in [`docs/architecture/HLD.md`](docs/architecture/HLD.md), [`docs/architecture/LLD.md`](docs/architecture/LLD.md), and the ADRs. The inbox/transaction walkthrough is in [`docs/learning/features/07-postgres-replay-safety.md`](docs/learning/features/07-postgres-replay-safety.md). The protobuf/gRPC contract and exercises are in [Feature 08](docs/learning/features/08-protobuf-grpc-aggregator.md); tenant authorization and composite-key decisions are in [Feature 09](docs/learning/features/09-tenant-isolation.md); Kafka dead-letter recovery is in [Feature 10](docs/learning/features/10-kafka-dlq-redrive.md); event-time trip lifecycle is in [Feature 12](docs/learning/features/12-postgres-trip-lifecycle.md); fleet registry CRUD is in [Feature 13](docs/learning/features/13-tenant-fleet-registry.md); PostGIS tariff assessment is in [Feature 14](docs/learning/features/14-postgis-toll-assessment.md). Test evidence and open findings live under [`docs/security/`](docs/security/) and [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md).
+The [documentation index](docs/README.md) links the current design, security reviews and learning path. The current design, security limits and trade-offs are documented in [`docs/architecture/HLD.md`](docs/architecture/HLD.md), [`docs/architecture/LLD.md`](docs/architecture/LLD.md), and the ADRs. The inbox/transaction walkthrough is in [`docs/learning/features/07-postgres-replay-safety.md`](docs/learning/features/07-postgres-replay-safety.md). The protobuf/gRPC contract and exercises are in [Feature 08](docs/learning/features/08-protobuf-grpc-aggregator.md); tenant authorization and composite-key decisions are in [Feature 09](docs/learning/features/09-tenant-isolation.md); Kafka dead-letter recovery is in [Feature 10](docs/learning/features/10-kafka-dlq-redrive.md); event-time trip lifecycle is in [Feature 12](docs/learning/features/12-postgres-trip-lifecycle.md); fleet registry CRUD is in [Feature 13](docs/learning/features/13-tenant-fleet-registry.md); PostGIS tariff assessment is in [Feature 14](docs/learning/features/14-postgis-toll-assessment.md); Kafka metadata retry is in [Feature 15](docs/learning/features/15-kafka-topic-metadata-retry.md). Test evidence and open findings live under [`docs/security/`](docs/security/) and [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md).
 
 Key concepts to be ready to explain:
 
@@ -273,7 +290,7 @@ Key concepts to be ready to explain:
 6. Add managed identity/credential lifecycle, TLS/mTLS, rate limits, Kafka ACLs and audited administrative operations.
 7. Add OpenTelemetry traces, bounded-cardinality metrics, structured logs, dashboards, SLOs and alerts.
 8. Add CI, end-to-end failure injection, 1,000 API-user and 1,000-device profiles, combined load, and recovery/soak tests.
-9. Expand the embedded client UI as backend capabilities land; current UI covers authenticated telemetry, prototype distance invoice totals and recent distance events.
+9. Extend `frontend/` only as new backend customer APIs are implemented; keep the Go API independent of static UI serving.
 
 The roadmap is a plan, not a completion claim. Fleet metadata administration, a client-facing dashboard, durable trip lifecycle and prototype spatial toll assessment are integrated. Device credential lifecycle, financial billing and reconciliation remain. Each item needs implementation evidence, real integration checks and a security review before its status changes.
 

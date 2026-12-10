@@ -125,6 +125,14 @@ Added tests for downstream-success-before-commit, no commit on aggregator failur
 
 At the time of the original checkpoint, the consumer disabled auto-commit and stopped without committing after a downstream failure; a malformed record could block its partition. The 2026-12-10 update adds bounded RPC retries and DLQ quarantine, but the Kafka integration gate for that update could not run successfully without a broker. Kafka offset and PostgreSQL work still do not share one transaction, and operator redrive remains future work.
 
+### Current Kafka metadata retry and real-broker verification (2026-12-11)
+
+- RED: with the bounded retry implementation removed, `go test ./distance_calculator -run '^TestKafkaConsumerRetriesWhileTopicMetadataPropagates$' -count=1` failed with `read Kafka message: topic metadata is propagating`.
+- GREEN: with the retry restored, the focused test passed; the test verifies one transient `ErrUnknownTopicOrPart` is retried, the valid record reaches the aggregator and the source offset is committed once.
+- Real-broker: `FLEETTOLL_REDRIVE_KEY=<local test key> make integration-kafka` passed against Kafka 4.0.0. Producer key/payload delivery, consumer-to-gRPC processing, signed redrive identity restoration and malformed-record DLQ delivery passed.
+- The initial broker runs exposed test-only races: a producer delivery report had `TimestampNotAvailable`, a DLQ consumer could observe an append before the source commit, and consumer topic metadata could lag the admin API. The fixture now uses the submitted record timestamp, waits for source commit, and polls topic metadata; the application has a bounded retry for transient unknown-topic errors.
+- The broker integration is a local single-broker test. No sustained throughput, multi-broker failure or outage recovery claim is made.
+
 ## Internal protobuf/gRPC aggregation
 
 The wire contract and full learning walkthrough are in `features/08-protobuf-grpc-aggregator.md`.

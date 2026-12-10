@@ -13,6 +13,6 @@ Store fleet metadata in PostgreSQL under composite key `(tenant_id, obu_id)`. Ex
 ## Consequences
 
 - Identical OBU numbers can exist in different tenants without colliding or leaking through list/delete queries.
-- Vehicle metadata is visible in the embedded dashboard, which supports add, list, and remove.
+- Vehicle metadata is visible in the separate frontend, which supports add, list, and remove.
 - Registration does not change static device authentication, OBU allowlists, or telemetry acceptance. Credential provisioning and lifecycle remain future work.
 - The registry stores descriptive metadata only; ownership transfers, audit history, soft deletion, and vehicle lifecycle state are not implemented.

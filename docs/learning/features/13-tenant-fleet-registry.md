@@ -10,7 +10,7 @@ Tenant operators need one place to see which OBUs represent their vehicles. The 
 - `POST /vehicles` accepts `obuID`, `displayName`, and `vehicleType`; duplicate OBU IDs within one tenant return `409`.
 - `DELETE /vehicles?obu=...` removes one row in the authenticated tenant; missing rows return `404`.
 - PostgreSQL migration 004 creates `(tenant_id, obu_id)` as the primary key and applies basic database checks. All reads and deletes include tenant ID.
-- The embedded dashboard presents create/list/delete controls and keeps the tenant token in page memory.
+- The separate `frontend/` application presents create/list/delete controls and keeps the tenant token in page memory.
 
 ## Engineering tradeoffs
 
@@ -18,4 +18,4 @@ Tenant scoping is derived from the credential middleware and never accepted from
 
 ## Verify
 
-`go test ./aggregator` covers authenticated CRUD, duplicate handling, device-role denial, and cross-tenant isolation. The tagged PostgreSQL test checks migration-backed CRUD and tenant filtering when `DATABASE_TEST_URL` is set. Dashboard JavaScript syntax is checked with `node --check aggregator/ui/assets/dashboard.js`.
+`go test ./aggregator` covers authenticated CRUD, duplicate handling, device-role denial, and cross-tenant isolation. The tagged PostgreSQL test checks migration-backed CRUD and tenant filtering when `DATABASE_TEST_URL` is set. Frontend JavaScript syntax is checked with `node --check frontend/assets/dashboard.js`.

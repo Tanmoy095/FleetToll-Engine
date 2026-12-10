@@ -23,7 +23,7 @@ An event older than the latest accepted event is rejected and quarantined by the
 
 ## Client surface
 
-Tenant operators can call `GET /trips?obu=<id>&limit=<1..100>` or view recent trip status, start/last point, distance and event count on the embedded dashboard. The route filters by authenticated tenant and requested OBU. Memory-only mode has no durable trip lifecycle and returns no trip rows.
+Tenant operators can call `GET /trips?obu=<id>&limit=<1..100>` or view recent trip status, start/last point, distance and event count in the separate frontend. The route filters by authenticated tenant and requested OBU. Memory-only mode has no durable trip lifecycle and returns no trip rows.
 
 ## TDD and verification
 

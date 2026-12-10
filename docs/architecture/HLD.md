@@ -1,6 +1,6 @@
 # FleetToll Engine high-level design
 
-**Status:** backend and demo-client checkpoint as of 2026-12-10. PostgreSQL inbox, trip lifecycle, tenant fleet metadata registry, distance ledger, PostGIS toll zones, event-time tariffs and entry/crossing assessments are implemented when `DATABASE_URL` points to PostGIS-enabled PostgreSQL. The embedded dashboard exposes fleet metadata, toll-zone configuration, tariff scheduling, authenticated telemetry, distance totals, trips and toll assessments. Device credential provisioning, immutable financial billing, reconciliation and full production observability remain unimplemented.
+**Status:** backend API and separate demo frontend checkpoint as of 2026-12-11. PostgreSQL inbox, trip lifecycle, tenant fleet metadata registry, distance ledger, PostGIS toll zones, event-time tariffs and entry/crossing assessments are implemented when `DATABASE_URL` points to PostGIS-enabled PostgreSQL. The standalone `frontend/` project calls backend APIs through an allowlisted same-origin proxy and exposes fleet metadata, toll configuration, authenticated telemetry, distance totals, trips and toll assessments. Device credential provisioning, immutable financial billing, reconciliation and full production observability remain unimplemented.
 
 ## Business purpose
 
@@ -11,14 +11,14 @@ FleetToll is being developed toward a multi-tenant fleet tolling and revenue-ass
 ```mermaid
 flowchart LR
   Device[Vehicle device + bearer credential] -->|WebSocket JSON + auth| Receiver[Data receiver]
-  Client[Client dashboard] -->|same-origin authenticated telemetry| Receiver
-  Client -->|tenant-authenticated invoice/history/trips| Aggregator[Aggregator]
+  Browser[Browser] --> Frontend[Standalone frontend server]
+  Frontend -->|allowlisted same-origin API routes| Aggregator[Aggregator API]
+  Aggregator -->|authenticated telemetry proxy| Receiver[Data receiver]
   Receiver -->|tenant:OBU keyed telemetry| Kafka[(Kafka)]
   Kafka -->|consumer group| Calculator[Distance calculator]
   Calculator -->|inbox + trip state transaction| DB[(PostgreSQL)]
   Calculator -->|gRPC distance + event ID + GPS point| Aggregator[Aggregator]
   Aggregator -->|distance ledger + PostGIS zone/tariff/assessment| DB
-  Aggregator -->|embedded static dashboard| Client
   Calculator -->|confirmed quarantine| DLQ[(Kafka DLQ)]
   Operator[DLQ CLI] -->|preview / signed replay| Redrive[(Kafka redrive topic)]
   Redrive --> Calculator
@@ -36,7 +36,7 @@ flowchart LR
 
 Tenant isolation and prototype bearer-token authentication are implemented in the telemetry, invoice, toll-zone and internal aggregation paths. A managed identity/auth service, credential rotation, TLS/mTLS, immutable financial billing, reconciliation and tracing/metrics are not implemented. PostgreSQL stores telemetry inbox/baseline, trip lifecycle, fleet metadata, distance events, PostGIS zones, effective tariffs, event identities, vehicle-zone state and toll assessments.
 
-The dashboard is embedded in the aggregator binary and served on the aggregator HTTP origin. Its narrow `/api/telemetry` reverse proxy forwards to the configured receiver `/telemetry` handler; the receiver validates the device bearer token and derives tenant identity. Invoice totals, recent events, trip history, fleet registry, toll zones, tariffs and toll-assessment history use tenant-authenticated API routes. Fleet registration is descriptive metadata only and does not provision credentials or change device OBU allowlists. Browser tokens stay in page memory and are not persisted. The displayed distance amount remains the prototype `10 × distance` estimate; toll assessments are separate integer-minor-unit records and are not yet invoices.
+The browser client lives in a separate `frontend/` directory and Node process. It serves static assets with a restrictive CSP and proxies only its declared `/api/*` route allowlist to the backend; the Go aggregator has no HTML or static asset routes. The backend's `/api/telemetry` endpoint forwards to the configured receiver `/telemetry` route, which authenticates the device token and derives tenant identity. Tenant API reads cover distance totals/events, trips, fleet vehicles, toll zones and assessments. Fleet metadata does not provision credentials. Browser tokens stay in page memory. The displayed distance amount remains the prototype `10 × distance` estimate; toll assessments are integer-minor-unit records, not invoices.
 
 ## Event workflow
 
@@ -70,6 +70,8 @@ sequenceDiagram
 ```
 
 Aggregation gets at most three attempts with short bounded delays. After decode, calculation or exhausted aggregation failure, the consumer publishes a copy to `KAFKA_DLQ_TOPIC` (`obudata.dlq` by default). It commits the source offset only after a successful delivery report; if publishing fails or times out, it stops without committing. The DLQ preserves raw value/key and HMAC-signed source topic/partition/offset/timestamp bound to the key and payload. The CLI previews an exact DLQ coordinate; execute mode only accepts exhausted aggregation errors, requires the operator to assert PostgreSQL idempotency, appends a local JSONL audit entry and publishes unchanged event bytes to the separate redrive topic. The calculator accepts signed provenance only on that topic and restores original event identity/timestamp. This is at-least-once quarantine/recovery: duplicate DLQ writes and ambiguous publish acknowledgments remain possible. The CLI is not an authenticated production control plane.
+
+When broker metadata temporarily reports an unknown configured topic or partition during startup, the consumer retries every 250 ms up to 20 times and exits if the topic stays unavailable. This absorbs short metadata propagation delays without creating an unbounded retry loop.
 
 ## Data ownership and consistency
 

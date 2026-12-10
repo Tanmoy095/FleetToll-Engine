@@ -1,7 +1,9 @@
-# ADR-026: Embedded dashboard and same-origin telemetry API
+# ADR-026: Client dashboard and authenticated telemetry API
 
 **Status:** Implemented; unit and PostgreSQL integration checks pass; full Kafka end-to-end demo is pending broker availability
 **Date:** 2026-12-10
+
+**Superseded in part by:** [ADR-031](ADR-031-standalone-frontend.md). The API/authentication decisions remain current; the embedded asset hosting choice has been replaced by the separate `frontend/` server.
 
 ## Context
 

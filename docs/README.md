@@ -26,10 +26,13 @@ This index describes what each documentation area covers. Current implementation
 - [PostgreSQL event-time trip lifecycle](architecture/decisions/ADR-027-postgres-trip-lifecycle.md)
 - [Tenant-scoped fleet registry](architecture/decisions/ADR-028-tenant-fleet-registry.md)
 - [PostGIS toll assessment and event-time tariffs](architecture/decisions/ADR-029-postgis-toll-assessment.md)
+- [Separate frontend and backend API proxy](architecture/decisions/ADR-031-standalone-frontend.md)
+- [Bounded Kafka topic-metadata retries](architecture/decisions/ADR-030-bounded-kafka-topic-metadata-retry.md)
 - [Data receiver setup and telemetry contract](../data_receiver/Readme.md)
 
 Current fleet registry behavior, tradeoffs and verification: [Feature 13](learning/features/13-tenant-fleet-registry.md).
 Current geofence/tariff behavior and verification: [Feature 14](learning/features/14-postgis-toll-assessment.md).
+Current Kafka topic metadata retry behavior and verification: [Feature 15](learning/features/15-kafka-topic-metadata-retry.md).
 
 ## Learning and assignments
 
@@ -46,6 +49,7 @@ Current geofence/tariff behavior and verification: [Feature 14](learning/feature
 - [Feature 09: tenant isolation](learning/features/09-tenant-isolation.md)
 - [Feature 10: Kafka DLQ redrive](learning/features/10-kafka-dlq-redrive.md)
 - [Feature 11: client dashboard and telemetry API](learning/features/11-client-dashboard.md)
+- [Feature 16: separate frontend](learning/features/16-separate-frontend.md)
 - [Feature 12: PostgreSQL trip lifecycle](learning/features/12-postgres-trip-lifecycle.md)
 
 Private interview assignments and answer notes live under `docs/learning/personal/`, which `.gitignore` excludes. The public feature guides document the implementation and engineering decisions without publishing personal answer notes.
@@ -62,4 +66,4 @@ Private interview assignments and answer notes live under `docs/learning/persona
 - [Historical PostgreSQL-backed gRPC probe](performance/GRPC_AGGREGATOR_LOCAL_LOAD.md)
 - [Latest authenticated in-memory gRPC probe](performance/GRPC_TENANT_AUTH_MEMORY_LOAD.md)
 
-Security reviews are code-level engineering reviews, not external audits. Performance reports state the store mode and workload; do not compare unlike runs as if they represent the same capacity. Backend implementation is ongoing. The DLQ redrive slice has unit coverage but still needs real-broker evidence. The client-facing UI exposes implemented fleet, telemetry, trip, toll-zone, tariff and assessment workflows; full telemetry requires Kafka, receiver, calculator, aggregator and PostGIS PostgreSQL running together.
+Security reviews are code-level engineering reviews, not external audits. Performance reports state the store mode and workload; do not compare unlike runs as if they represent the same capacity. Backend implementation is ongoing. The DLQ redrive slice has local broker evidence but still needs outage and sustained-load testing. The separate client exposes implemented fleet, telemetry, trip, toll-zone, tariff and assessment workflows; billing, reconciliation and device provisioning remain incomplete.

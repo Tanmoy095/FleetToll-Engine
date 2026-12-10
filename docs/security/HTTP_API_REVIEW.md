@@ -1,6 +1,6 @@
 # Aggregator HTTP security review
 
-Original review date: 2026-11-15. Status rechecked: 2026-12-10. Scope: local aggregator HTTP handlers, embedded dashboard, fixed telemetry proxy and memory/PostgreSQL event-history stores. This is an adversarial code/test review, not an external penetration test or security certification.
+Original review date: 2026-11-15. Scope now distinguishes Go backend APIs from the separate frontend static/API proxy. The Go API serves no dashboard assets; `frontend/server.mjs` has its own method/path allowlist and static-path checks. This is an adversarial code/test review, not an external penetration test or security certification.
 
 ## Finding FT-API-001 — unauthenticated distance mutation and invoice lookup
 
@@ -17,7 +17,7 @@ Original review date: 2026-11-15. Status rechecked: 2026-12-10. Scope: local agg
 
 ## Dashboard/API boundary recheck (2026-12-10)
 
-- Dashboard root and embedded assets contain no credential values; page code holds entered tokens only in JavaScript memory and clears the password fields.
+- Frontend root and assets contain no credential values; page code holds entered tokens only in JavaScript memory and clears password fields. The frontend tests verify security headers and the backend returns 404 for UI paths.
 - `POST /api/telemetry` uses a fixed configured proxy destination and rewrites only to receiver `/telemetry`. The receiver independently authenticates the device token, derives tenant ID, checks OBU scope and validates a bounded strict JSON body.
 - `GET /invoice/events` is tenant-authenticated, checks OBU scope, applies a 1..100 result limit, and queries by tenant and OBU. PostgreSQL ordering is deterministic by event timestamp and event ID.
 - The dashboard response sets CSP, `nosniff` and no-cache headers. Telemetry data is not rendered as HTML.

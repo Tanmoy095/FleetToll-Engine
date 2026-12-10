@@ -18,7 +18,7 @@ Distance-only billing cannot represent bridge, tunnel, or congestion-zone tolls.
 - `POST /toll-zones`: create a GeoJSON Polygon/MultiPolygon and initial tariff. The request includes `name`, `geometry`, `vehicleType`, `amountMinor`, `currency`; `effectiveFrom` is optional and defaults to now.
 - `POST /toll-tariffs`: schedule a tariff for `zoneID`, `vehicleType`, `amountMinor`, `currency`, and RFC3339 `effectiveFrom`.
 - `GET /toll-assessments?obu=<id>&limit=<1..100>`: recent charges for the authenticated tenant and OBU.
-- The embedded dashboard provides zone creation, tariff scheduling, and the recent assessment ledger. Telemetry publishing remains connected to the receiver/Kafka stack; without those services it reports an ingestion failure instead of fabricating an assessment.
+- The separate frontend provides zone creation, tariff scheduling, and the recent assessment ledger. Telemetry publishing remains connected to the receiver/Kafka stack; without those services it reports an ingestion failure instead of fabricating an assessment.
 
 ## Spatial and pricing rules
 
@@ -33,7 +33,7 @@ Distance-only billing cannot represent bridge, tunnel, or congestion-zone tolls.
 
 `TestPostgresTollAssessmentUsesCoveredGeometryAndEventTimeTariff` runs against real PostGIS. It covers a boundary point, staying inside without repeat charge, exiting and re-entering under a later tariff, an outside point, segment crossing, event replay, late-event rollback, invalid geometry, tariff overlap rejection, and tenant isolation. gRPC unit tests verify latitude/longitude survive protobuf serialization. Full test/race/vet gates are recorded in the roadmap for the checkpoint that includes this feature.
 
-On 2026-12-11, the local happy path was exercised through the embedded dashboard proxy, Kafka 4.0.0, the receiver, calculator, authenticated gRPC and PostgreSQL/PostGIS. The assessment API then returned a 500 BDT charge for the configured Dhaka demo zone. This is a local integration smoke, not the tagged DLQ/redrive drill or a load test.
+On 2026-12-11, the local happy path was exercised through the browser telemetry proxy, Kafka 4.0.0, the receiver, calculator, authenticated gRPC and PostgreSQL/PostGIS. The assessment API then returned a 500 BDT charge for the configured Dhaka demo zone. This is a local integration smoke, not the tagged DLQ/redrive drill or a load test.
 
 ## Tradeoffs and open work
 

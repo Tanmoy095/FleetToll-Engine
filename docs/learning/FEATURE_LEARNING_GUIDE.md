@@ -1,6 +1,6 @@
 # Feature learning guide
 
-The current implementation guides include [Feature 13: tenant fleet registry](features/13-tenant-fleet-registry.md) and [Feature 14: PostGIS toll-zone assessment](features/14-postgis-toll-assessment.md). Feature 14 covers the migrations, tariff selection, spatial boundaries, replay guarantees and browser workflow.
+The current implementation guides include [Feature 13: tenant fleet registry](features/13-tenant-fleet-registry.md), [Feature 14: PostGIS toll-zone assessment](features/14-postgis-toll-assessment.md), [Feature 15: bounded Kafka topic metadata retry](features/15-kafka-topic-metadata-retry.md), and [Feature 16: separate frontend](features/16-separate-frontend.md).
 
 ## Distance calculation: Haversine and per-vehicle state
 
