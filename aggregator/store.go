@@ -80,3 +80,10 @@ func (s *MemoryStore) Recent(tenantID int64, obuID, limit int) ([]types.Distance
 	}
 	return events, nil
 }
+
+func (s *MemoryStore) RecentTrips(_ int64, _ int, limit int) ([]types.Trip, error) {
+	if limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("trip limit must be between 1 and 100")
+	}
+	return []types.Trip{}, nil
+}

@@ -244,6 +244,19 @@ type retryRecordingAggregator struct {
 	requests []types.Distance
 }
 
+type eventTimeRecordingCalculator struct {
+	eventID   string
+	eventUnix int64
+}
+
+func (c *eventTimeRecordingCalculator) CalculateDistance(types.OBUData) (float64, error) {
+	return 0, nil
+}
+func (c *eventTimeRecordingCalculator) CalculateEventAt(_ context.Context, eventID string, _ types.OBUData, eventUnix int64) (float64, error) {
+	c.eventID, c.eventUnix = eventID, eventUnix
+	return 0, nil
+}
+
 func (a *retryRecordingAggregator) AggregateInvoiceContext(_ context.Context, distance types.Distance) error {
 	a.calls++
 	a.requests = append(a.requests, distance)
@@ -334,6 +347,29 @@ func TestKafkaConsumerRestoresSignedRedriveIdentityAndTimestamp(t *testing.T) {
 	}
 	if len(aggregator.requests) != 0 {
 		t.Fatal("aggregator called for tampered redrive event")
+	}
+}
+
+func TestKafkaConsumerPassesStableEventTimeToDurableCalculator(t *testing.T) {
+	key := strings.Repeat("t", kafkaredrive.MinSigningKeyBytes)
+	t.Setenv("FLEETTOLL_REDRIVE_KEY", key)
+	payload := []byte(`{"tenantID":3,"obuID":71,"lat":0,"long":1}`)
+	messageKey := []byte("3:71")
+	source := kafkaredrive.Source{Topic: "obudata", Partition: 2, Offset: 42, TimestampUnixNano: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC).UnixNano()}
+	headers, err := kafkaredrive.Headers(source, messageKey, payload, []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calculator := &eventTimeRecordingCalculator{}
+	consumer := newKafkaConsumerWithReader(&fakeKafkaConsumer{}, calculator, &retryRecordingAggregator{})
+	consumer.inputTopic = "obudata"
+	consumer.redriveTopic = "obudata.redrive"
+	message := &kafka.Message{Key: messageKey, Value: payload, Headers: headers, TopicPartition: kafka.TopicPartition{Topic: stringPointer("obudata.redrive"), Partition: 0, Offset: 1}}
+	if err := consumer.processMessage(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	if calculator.eventID != source.EventID() || calculator.eventUnix != source.TimestampUnixNano {
+		t.Fatalf("durable calculation got event %q at %d, want %q at %d", calculator.eventID, calculator.eventUnix, source.EventID(), source.TimestampUnixNano)
 	}
 }
 

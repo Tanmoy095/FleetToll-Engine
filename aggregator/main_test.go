@@ -62,6 +62,28 @@ func TestDashboardAssetsAreEmbeddedAndServed(t *testing.T) {
 	}
 }
 
+func TestTenantTripHistoryRequiresTenantRoleAndBoundsLimit(t *testing.T) {
+	handler := newTestHTTPHandler(t, NewInvoiceAggregator(NewMemoryStore()))
+	for _, tc := range []struct {
+		name, token, path string
+		wantStatus        int
+	}{
+		{name: "tenant sees empty in-memory trip history", token: testTenantToken, path: "/trips?obu=42", wantStatus: http.StatusOK},
+		{name: "device cannot inspect tenant trips", token: testDeviceToken, path: "/trips?obu=42", wantStatus: http.StatusForbidden},
+		{name: "limit is bounded", token: testTenantToken, path: "/trips?obu=42&limit=101", wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			if response.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", response.Code, tc.wantStatus, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestTelemetryProxyForwardsAuthenticatedRequestToReceiverRoute(t *testing.T) {
 	var gotPath, gotAuthorization string
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -475,6 +497,9 @@ type failingStore struct{}
 func (failingStore) Insert(types.Distance) error     { return errors.New("storage unavailable") }
 func (failingStore) Get(int64, int) (float64, error) { return 0, errors.New("storage unavailable") }
 func (failingStore) Recent(int64, int, int) ([]types.Distance, error) {
+	return nil, errors.New("storage unavailable")
+}
+func (failingStore) RecentTrips(int64, int, int) ([]types.Trip, error) {
 	return nil, errors.New("storage unavailable")
 }
 

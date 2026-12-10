@@ -66,3 +66,16 @@ func (l *LoggingMiddleware) RecentEvents(tenantID int64, obuID, limit int) (even
 	}
 	return reader.RecentEvents(tenantID, obuID, limit)
 }
+
+func (l *LoggingMiddleware) RecentTrips(tenantID int64, obuID, limit int) (trips []types.Trip, err error) {
+	defer func(start time.Time) {
+		logrus.WithFields(logrus.Fields{"tenant_id": tenantID, "obu_id": obuID, "limit": limit, "took": time.Since(start)}).WithError(err).Info("Read recent trips")
+	}(time.Now())
+	reader, ok := l.next.(interface {
+		RecentTrips(int64, int, int) ([]types.Trip, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("trip history is unavailable")
+	}
+	return reader.RecentTrips(tenantID, obuID, limit)
+}

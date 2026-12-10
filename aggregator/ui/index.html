@@ -6,6 +6,7 @@
     <meta name="theme-color" content="#0a1320" />
     <title>FleetToll | Operations</title>
     <link rel="stylesheet" href="/assets/dashboard.css" />
+    <link rel="stylesheet" href="/assets/dashboard-extras.css" />
     <script src="/assets/dashboard.js" defer></script>
   </head>
   <body>
@@ -56,6 +57,7 @@
           <article class="metric-card panel"><div class="metric-top"><span>Total distance</span><span class="metric-icon blue">↗</span></div><div class="metric-value"><strong id="distanceValue">—</strong><span>km</span></div><div class="metric-foot"><span class="metric-caption">Recorded for selected OBU</span></div></article>
           <article class="metric-card panel"><div class="metric-top"><span>Prototype estimate</span><span class="metric-icon amber">৳</span></div><div class="metric-value"><strong id="amountValue">—</strong><span>units</span></div><div class="metric-foot"><span class="metric-caption">10 units per kilometer · demo rule</span></div></article>
           <article class="metric-card panel"><div class="metric-top"><span>Recent events</span><span class="metric-icon green">⌁</span></div><div class="metric-value"><strong id="eventCount">—</strong><span>records</span></div><div class="metric-foot"><span class="metric-caption">Latest entries for selected OBU</span></div></article>
+          <article class="metric-card panel"><div class="metric-top"><span>Active trips</span><span class="metric-icon violet">◷</span></div><div class="metric-value"><strong id="activeTripCount">—</strong><span>open</span></div><div class="metric-foot"><span class="metric-caption">Completed after an idle event-time gap</span></div></article>
         </section>
 
         <section class="content-grid">
@@ -77,6 +79,11 @@
             <div class="table-wrap"><table><thead><tr><th>EVENT</th><th>TIME</th><th>DISTANCE</th></tr></thead><tbody id="eventsBody"><tr><td colspan="3" class="empty-state">Connect your workspace to load events.</td></tr></tbody></table></div>
             <div class="ledger-footer"><span class="ledger-dot"></span><span>Events are unique by tenant and event ID</span></div>
           </article>
+        </section>
+
+        <section class="panel trips-panel" id="trips">
+          <div class="panel-heading"><div><p class="eyebrow">TRIP LIFECYCLE</p><h2>Recent vehicle trips</h2></div><span class="ledger-meta-note">Trips split after a 30 minute idle gap</span></div>
+          <div class="table-wrap"><table><thead><tr><th>TRIP</th><th>STATUS</th><th>STARTED</th><th>LAST POINT</th><th>DISTANCE</th><th>POINTS</th></tr></thead><tbody id="tripsBody"><tr><td colspan="6" class="empty-state">Connect your workspace to load trips.</td></tr></tbody></table></div>
         </section>
 
         <footer class="page-footer"><span>FleetToll Engine</span><span>Telemetry → Kafka → distance calculation → tenant ledger</span><span class="footer-version">INTERVIEW DEMO</span></footer>

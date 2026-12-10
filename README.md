@@ -12,6 +12,7 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 | Kafka telemetry publishing | Implemented | tenant/OBU-keyed records, idempotent producer configuration; real-broker integration test |
 | Distance calculation | Implemented | Haversine kilometers and per-OBU baseline; volatile fallback remains available when the database is unset |
 | Durable replay-safe processing | Implemented in PostgreSQL mode | Inbox result and trip baseline commit in one transaction; real PostgreSQL tests cover replay after a new service instance |
+| Trip lifecycle | Implemented in PostgreSQL mode | First event starts a trip; an event-time idle gap over 30 minutes closes it and starts a zero-distance baseline; late points are rejected; tenant-scoped trip history API and dashboard |
 | Distance aggregation | Implemented | PostgreSQL event ledger has a unique event ID and sums records for the prototype invoice; duplicate events do not add twice |
 | Tenant distance event history | Implemented | Tenant-authenticated, bounded recent-event query backed by PostgreSQL or memory store |
 | Internal aggregation RPC | Implemented | Versioned Protocol Buffers contract and gRPC client/server; the Kafka calculator uses gRPC, while HTTP remains for the current demo API |
@@ -19,7 +20,7 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 | Identity and tenant authorization | Implemented prototype | Device and tenant bearer credentials; tenant-scoped calculator state, distance ledger, invoice lookup, Kafka key and internal service RPC; provisioning and production identity remain manual |
 | Kafka retry and dead-letter recovery | Implemented; real-broker verification pending | Bounded aggregation retries, DLQ quarantine, signed source provenance, preview-first inspection and controlled replay to a separate topic; Kafka integration is pending |
 | Toll pricing, financial invoices, reconciliation | Planned | No PostGIS toll-zone engine, immutable money ledger, or external statement matching yet |
-| Client-facing demo dashboard | Implemented for current backend | Embedded responsive UI publishes authenticated telemetry, reads tenant invoice totals and recent event history; toll zones, pricing and financial billing are not implemented |
+| Client-facing demo dashboard | Implemented for current backend | Embedded responsive UI publishes authenticated telemetry, reads tenant invoice totals, recent events and PostgreSQL trip history; toll zones, pricing and financial billing are not implemented |
 | Tracing, metrics and dashboards | Planned | Not implemented |
 | Large-scale workload | Partial | Historical API probes exist; current DLQ/tenant-auth broker behavior and 1,000-device workload are not verified |
 
@@ -47,7 +48,7 @@ flowchart LR
 1. A device sends a JSON GPS point to `ws://localhost:30000/ws`.
 2. The receiver authenticates a device token, checks the OBU allowlist and coordinate ranges, caps each frame at 4 KiB, and publishes with `tenantID:OBUID` as the Kafka key. Kafka keeps a tenant/OBU key's records in one partition; it does not provide global ordering.
 3. The consumer forms a stable event identity from the Kafka topic, partition and offset; legacy messages without a tenant ID are temporarily mapped to tenant 1.
-4. With `DATABASE_URL` configured, the calculator starts a PostgreSQL transaction, serializes updates for that OBU using a transaction-scoped tenant/OBU advisory lock, checks the tenant-scoped processed-event inbox, calculates Haversine distance from the prior point, and commits the result and next point together.
+4. With `DATABASE_URL` configured, the calculator starts a PostgreSQL transaction, serializes updates for that OBU using a transaction-scoped tenant/OBU advisory lock, checks the tenant-scoped processed-event inbox, and applies the event-time trip boundary. An idle gap over 30 minutes completes the prior trip and starts a new zero-distance baseline; older out-of-order points are rejected. Distance, trip totals, inbox result and next point commit together.
 5. Tenant identity comes from a device bearer credential, never the telemetry frame; calculator state is keyed by tenant and OBU. A replay returns the distance saved for that tenant event and does not advance the vehicle baseline again.
 6. The calculator sends the event and distance through `AggregatorService.AggregateDistance` over gRPC. The aggregator inserts into a tenant-scoped ledger with a unique `(tenant_id,event_id)` key. Same-ID/same-data delivery within a tenant is a no-op; conflicting reuse is rejected, while separate tenants may use the same event ID.
 7. The consumer commits the Kafka offset only after the RPC returns success. If a response is lost, redelivery reuses the inbox result and the aggregate ledger deduplicates it.
@@ -113,7 +114,7 @@ Each service process must receive the required environment variables; export the
 
 The `FLEETTOLL_TENANT_API_KEYS` JSON supports `device` credentials with an explicit `obu_ids` allowlist and `tenant` credentials for invoice reads. In PostgreSQL mode the configured tenant IDs must already exist in `tenants`; migration seeds tenant 1 as `legacy-local`. Provision additional tenants with an authorized operational process (currently manual SQL). Send the device token as `Authorization: Bearer ...` during the WebSocket handshake. The client frame must not include `tenantID`; the receiver assigns it from the credential.
 
-The client dashboard also accepts one device token and one tenant token from the configured credential set. It keeps them in page memory and clears the password fields after connection. The device credential publishes a location to the authenticated HTTP ingestion endpoint through the aggregator's same-origin proxy; the aggregator then reads `/invoice` and `/invoice/events` using the tenant credential. The event list is capped at 100 rows per request. The dashboard is a demo client, not a replacement for a production identity/session system.
+The client dashboard also accepts one device token and one tenant token from the configured credential set. It keeps them in page memory and clears the password fields after connection. The device credential publishes a location to the authenticated HTTP ingestion endpoint through the aggregator's same-origin proxy; the aggregator then reads `/invoice`, `/invoice/events` and `/trips` using the tenant credential. Event and trip lists are bounded to 100 rows per request. Trip history is available in PostgreSQL mode. The dashboard is a demo client, not a replacement for a production identity/session system.
 
 Example telemetry frame:
 
@@ -136,7 +137,7 @@ The first point initializes a baseline and contributes zero kilometers. Later po
 | `KAFKA_BROKERS` | `localhost:9092` | Receiver and calculator broker |
 | `KAFKA_TOPIC` | `obudata` | Telemetry topic |
 | `KAFKA_CONSUMER_GROUP` | `fleettoll-distance-calculator` | Calculator consumer group |
-| `KAFKA_DLQ_TOPIC` | `obudata.dlq` | Quarantine topic for malformed events and records that fail bounded aggregation retries; provision it before starting the calculator |
+| `KAFKA_DLQ_TOPIC` | `obudata.dlq` | Quarantine topic for malformed events, out-of-order points and records that fail bounded aggregation retries; provision it before starting the calculator |
 | `KAFKA_REDRIVE_TOPIC` | `<KAFKA_TOPIC>.redrive` | Separate replay topic; provision it with at least the input topic's partition count |
 | `FLEETTOLL_REDRIVE_KEY` | required | Shared random key of at least 32 bytes used to sign and verify original source metadata |
 | `FLEETTOLL_REDRIVE_OPERATOR` | required for CLI | Operator identifier written to the local JSONL audit file |
@@ -219,10 +220,10 @@ These checks verify the feature in a local development environment; they are not
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go test -race ./...` — passed; macOS emitted non-fatal linker `LC_DYSYMTAB` warnings for test binaries.
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go vet ./...` — passed.
 - Full `go test ./...`, `go test -race ./...` and `go vet ./...` — passed after adding HTTP telemetry ingestion, invoice event history and the dashboard. Race builds emit non-fatal macOS `LC_DYSYMTAB` linker warnings.
-- PostgreSQL integration tests — passed against isolated temporary database `fleettoll_verify`; includes a new tenant-scoped recent-event ordering query.
-- Dashboard static asset, CSP, proxy forwarding, authenticated receiver ingestion and event-history tests — passed.
+- PostgreSQL integration tests — passed against isolated temporary database `fleettoll_verify`; includes tenant-scoped event ordering, trip idle-gap split, replay, late-point rejection and trip-history query.
+- Dashboard asset/CSP, proxy forwarding, authenticated receiver ingestion, event-history and trip-history tests — passed.
 - Tagged Kafka tests compile, including signed redrive identity restoration, but have not run against a broker because Docker is unavailable and no Kafka broker is listening.
-- No performance or load test was run for these changes. The dashboard is integrated for current telemetry/distance functionality; the backend tolling product remains incomplete.
+- No performance or load test was run for these changes. The dashboard exposes current telemetry, distance, trips and prototype totals; toll zones, pricing, financial billing and reconciliation remain incomplete.
 
 ### Local concurrent API probe
 
@@ -238,7 +239,7 @@ On 2026-11-15, the final PostgreSQL-backed local run accepted 1,000/1,000 reques
 
 ## Engineering decisions and learning
 
-The [documentation index](docs/README.md) links the current design, security reviews and learning path. The current design, security limits and trade-offs are documented in [`docs/architecture/HLD.md`](docs/architecture/HLD.md), [`docs/architecture/LLD.md`](docs/architecture/LLD.md), and the ADRs. The inbox/transaction walkthrough is in [`docs/learning/features/07-postgres-replay-safety.md`](docs/learning/features/07-postgres-replay-safety.md). The protobuf/gRPC contract and exercises are in [Feature 08](docs/learning/features/08-protobuf-grpc-aggregator.md); tenant authorization and composite-key decisions are in [Feature 09](docs/learning/features/09-tenant-isolation.md); Kafka dead-letter recovery is in [Feature 10](docs/learning/features/10-kafka-dlq-redrive.md). Test evidence and open findings live under [`docs/security/`](docs/security/) and [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md).
+The [documentation index](docs/README.md) links the current design, security reviews and learning path. The current design, security limits and trade-offs are documented in [`docs/architecture/HLD.md`](docs/architecture/HLD.md), [`docs/architecture/LLD.md`](docs/architecture/LLD.md), and the ADRs. The inbox/transaction walkthrough is in [`docs/learning/features/07-postgres-replay-safety.md`](docs/learning/features/07-postgres-replay-safety.md). The protobuf/gRPC contract and exercises are in [Feature 08](docs/learning/features/08-protobuf-grpc-aggregator.md); tenant authorization and composite-key decisions are in [Feature 09](docs/learning/features/09-tenant-isolation.md); Kafka dead-letter recovery is in [Feature 10](docs/learning/features/10-kafka-dlq-redrive.md); event-time trip lifecycle is in [Feature 12](docs/learning/features/12-postgres-trip-lifecycle.md). Test evidence and open findings live under [`docs/security/`](docs/security/) and [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md).
 
 Key concepts to be ready to explain:
 
@@ -252,7 +253,7 @@ Key concepts to be ready to explain:
 
 1. Replace prototype shared bearer secrets with managed tenant/device identity, rotation, TLS/mTLS and auditable onboarding; add fleet/vehicle ownership relationships.
 2. Verify signed DLQ inspection/redrive against a real broker; replace local operator assertions and file audit with authenticated durable recovery controls and outcome reconciliation.
-3. Add fleet/vehicle administration, trip lifecycle and ordering policy.
+3. Add fleet/vehicle administration and an explicit repair/reordering policy for late events.
 4. Add PostGIS toll zones, geofence boundary semantics, effective-dated pricing, route quotes and toll assessment.
 5. Replace prototype floating-point amounts with an integer-minor-unit ledger, immutable invoices and adjustment/reversal semantics; add external statement reconciliation.
 6. Add managed identity/credential lifecycle, TLS/mTLS, rate limits, Kafka ACLs and audited administrative operations.
@@ -260,7 +261,7 @@ Key concepts to be ready to explain:
 8. Add CI, end-to-end failure injection, 1,000 API-user and 1,000-device profiles, combined load, and recovery/soak tests.
 9. Expand the embedded client UI as backend capabilities land; current UI covers authenticated telemetry, prototype distance invoice totals and recent distance events.
 
-The roadmap is a plan, not a completion claim. A client-facing dashboard is now integrated, but the backend is not complete: trip lifecycle, toll zones, toll assessment, pricing, financial billing and reconciliation remain. Each item needs implementation evidence, real integration checks and a security review before its status changes.
+The roadmap is a plan, not a completion claim. A client-facing dashboard and durable trip lifecycle are integrated, but the backend is not complete: fleet administration, toll zones, toll assessment, pricing, financial billing and reconciliation remain. Each item needs implementation evidence, real integration checks and a security review before its status changes.
 
 ### Tenant isolation increment (2026-11-17)
 

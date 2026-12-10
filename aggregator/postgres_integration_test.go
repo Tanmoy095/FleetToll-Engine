@@ -100,6 +100,39 @@ func TestPostgresStoreReturnsRecentEventsScopedAndOrdered(t *testing.T) {
 	}
 }
 
+func TestPostgresStoreReturnsRecentTripsScopedAndOrdered(t *testing.T) {
+	dsn := os.Getenv("DATABASE_TEST_URL")
+	if dsn == "" {
+		t.Skip("set DATABASE_TEST_URL to run against PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants(tenant_id,tenant_name) VALUES (2,'recent-trips-test') ON CONFLICT (tenant_id) DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	obuID := int(time.Now().UnixNano() % 1_000_000_000)
+	started := time.Now().UTC()
+	var latestID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO trips(tenant_id,obu_id,started_at,last_event_at,status,total_distance_km,event_count) VALUES (1,$1,$2,$2,'active',0,1) RETURNING trip_id`, obuID, started.Add(time.Minute)).Scan(&latestID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO trips(tenant_id,obu_id,started_at,last_event_at,ended_at,status,total_distance_km,event_count) VALUES (1,$1,$2,$2,$2,'completed',12,5),(2,$1,$3,$3,NULL,'active',99,10)`, obuID, started, started.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewPostgresStore(pool).RecentTrips(1, obuID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].TripID != latestID || got[0].TenantID != 1 || got[0].Status != "active" {
+		t.Fatalf("recent trips = %+v, want tenant 1 latest active trip %d", got, latestID)
+	}
+}
+
 func TestPostgresStoreTreatsEventIDAsData(t *testing.T) {
 	dsn := os.Getenv("DATABASE_TEST_URL")
 	if dsn == "" {

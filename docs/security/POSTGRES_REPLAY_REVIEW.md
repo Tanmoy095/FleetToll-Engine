@@ -1,6 +1,6 @@
 # PostgreSQL replay-safety security review
 
-**Status rechecked:** 2026-11-17. **Scope:** event identity validation, PostgreSQL query construction, duplicate writes and transaction ordering for the durable distance slice. **Environment:** local PostgreSQL 15 Compose service; automated integration tests only. This is not an external penetration test or a review of the entire application.
+**Status rechecked:** 2026-12-10. **Scope:** event identity validation, PostgreSQL query construction, duplicate writes, event-time ordering, trip lifecycle transactions and tenant-scoped trip reads. **Environment:** historical PostgreSQL 15 Compose runs and current isolated PostgreSQL 14.18 Homebrew integration database; automated integration tests only. This is not an external penetration test or a review of the entire application.
 
 ## Findings and evidence
 
@@ -13,12 +13,15 @@
 | FT-DB-05 | High before tenant feature; mitigated for prototype | The original review found aggregate/invoice routes had no authentication | Tenant feature now protects aggregation with a service token and invoice reads with tenant credentials; cross-tenant HTTP regression tests pass | Managed identity, credential lifecycle, TLS/mTLS and external threat review remain open; see `TENANT_ISOLATION_REVIEW.md` |
 | FT-DB-06 | High, open | Kafka local listener and PostgreSQL Compose credentials are development-only | Compose exposes plaintext Kafka locally and uses a static local-only PostgreSQL password | Restrict to local development; deployment requires TLS/SASL/ACL, secrets, network policy and database roles |
 | FT-DB-07 | Medium, partially mitigated | Poison telemetry/conflicting identity can disrupt a consumer partition or accumulate in quarantine | Bounded RPC retry and DLQ copy are covered by unit tests; tagged Kafka integration is pending | Provision and monitor DLQ, execute real-broker verification, then add tenant-authorized audited replay; source offset remains uncommitted when DLQ publication fails |
+| FT-DB-08 | Medium, mitigated by explicit policy | A delayed event can move the vehicle baseline backward or create a false long-distance segment | PostgreSQL integration sends an event older than the latest accepted Kafka timestamp | `CalculateEventAt` rejects it with `ErrOutOfOrderTelemetry`; transaction rolls back and consumer sends it to DLQ. No reorder/repair workflow exists |
+| FT-DB-09 | Medium, fixed for transaction consistency | Trip summary, current coordinate and processed-event inbox could disagree after a partial failure | Tagged PostgreSQL test covers trip start, within-trip update, idle-gap completion/new baseline, replay and status counts | Trip row, `trip_state` and `processed_telemetry` are updated in one transaction under the tenant/OBU advisory lock; partial unique index enforces one active trip |
 
 ## Checks actually run
 
 - Unit regression: `TestAggregatorDeduplicatesKafkaEventIdentity` failed before the memory-store fix because total distance was 8.5 instead of 4.25 km; passed after the fix.
 - Unit adversarial checks: same-key concurrent delivery and conflicting identity reuse.
 - Real PostgreSQL: replay after a new calculator instance, baseline continuity, duplicate ledger insertion, conflicting reuse and SQL-shaped input.
+- Real PostgreSQL 14.18 isolated database: trip lifecycle event-time boundary, out-of-order rejection, event replay, newest-first trip query and tenant scope.
 - Real Kafka integration remains separately covered by `make integration-kafka`.
 - Race detection, static analysis and a measured 1,000-request API probe are recorded in the repository README after execution.
 

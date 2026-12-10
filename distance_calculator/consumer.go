@@ -206,27 +206,26 @@ func (c *kafkaConsumer) processMessage(ctx context.Context, msg *kafka.Message) 
 	if isRedrive {
 		eventID = source.EventID()
 	}
+	// Kafka record timestamps remain stable on redelivery; use that event time
+	// for deterministic trip boundaries and replay-safe distance processing.
+	eventUnix := msg.Timestamp.UnixNano()
+	if isRedrive {
+		eventUnix = source.TimestampUnixNano
+	}
+	if eventUnix <= 0 {
+		eventUnix = 1
+	}
 	distance := 0.0
 	var calculationErr error
-	if durable, ok := c.calcService.(EventCalculator); ok {
+	if durable, ok := c.calcService.(EventTimeCalculator); ok {
+		distance, calculationErr = durable.CalculateEventAt(ctx, eventID, data, eventUnix)
+	} else if durable, ok := c.calcService.(EventCalculator); ok {
 		distance, calculationErr = durable.CalculateEvent(ctx, eventID, data)
 	} else {
 		distance, calculationErr = c.calcService.CalculateDistance(data)
 	}
 	if calculationErr != nil {
 		return fmt.Errorf("calculate distance at %s[%d]@%v: %w", topicName(msg.TopicPartition.Topic), msg.TopicPartition.Partition, msg.TopicPartition.Offset, calculationErr)
-	}
-	// Kafka record timestamps are stable across redelivery. Using wall-clock
-	// processing time here would make an identical replay conflict with the
-	// tenant/event row already stored by the aggregator.
-	eventUnix := msg.Timestamp.UnixNano()
-	if isRedrive {
-		eventUnix = source.TimestampUnixNano
-	}
-	if eventUnix <= 0 {
-		// Legacy or synthetic records without Kafka timestamp metadata still
-		// need a deterministic positive value so event identity remains stable.
-		eventUnix = 1
 	}
 	req := types.Distance{TenantID: data.TenantID, EventID: eventID, Value: distance, Unix: eventUnix, OBUID: data.OBUID}
 	var aggregateErr error

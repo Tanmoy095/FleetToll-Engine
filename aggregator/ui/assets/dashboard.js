@@ -77,22 +77,66 @@
     }
   }
 
+  function renderTrips(trips) {
+    const body = $("tripsBody");
+    body.replaceChildren();
+    const active = trips.filter((trip) => trip.status === "active").length;
+    $("activeTripCount").textContent = String(active);
+    if (!trips.length) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 6;
+      cell.className = "empty-state";
+      cell.textContent = "No trips are recorded for this OBU yet. Trips are available in PostgreSQL mode.";
+      row.append(cell);
+      body.append(row);
+      return;
+    }
+    for (const trip of trips) {
+      const row = document.createElement("tr");
+      const id = document.createElement("td");
+      id.className = "trip-id";
+      id.textContent = `#${trip.tripID}`;
+      const statusCell = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = `trip-status ${trip.status}`;
+      const dot = document.createElement("i");
+      const label = document.createElement("span");
+      label.textContent = trip.status;
+      badge.append(dot, label);
+      statusCell.append(badge);
+      const started = document.createElement("td");
+      started.textContent = new Date(trip.startedAt).toLocaleString();
+      const lastPoint = document.createElement("td");
+      lastPoint.textContent = new Date(trip.lastEventAt).toLocaleString();
+      const distance = document.createElement("td");
+      distance.className = "trip-distance";
+      distance.textContent = `${formatDistance(trip.totalDistanceKm)} km`;
+      const points = document.createElement("td");
+      points.textContent = Number(trip.eventCount).toLocaleString();
+      row.append(id, statusCell, started, lastPoint, distance, points);
+      body.append(row);
+    }
+  }
+
   async function refreshDashboard() {
     if (!state.tenantToken || !state.obuId) return;
     $("ledgerObu").textContent = String(state.obuId);
     try {
-      const [invoice, events] = await Promise.all([
+      const [invoice, events, trips] = await Promise.all([
         request(`/invoice?obu=${encodeURIComponent(state.obuId)}`, state.tenantToken).catch((error) => {
           if (/invoice not found/i.test(error.message)) return null;
           throw error;
         }),
         request(`/invoice/events?obu=${encodeURIComponent(state.obuId)}&limit=25`, state.tenantToken),
+        request(`/trips?obu=${encodeURIComponent(state.obuId)}&limit=10`, state.tenantToken),
       ]);
       if (invoice) {
         $("distanceValue").textContent = formatDistance(invoice.totalDistance);
         $("amountValue").textContent = formatAmount(invoice.totalAmount);
       } else showNoInvoice();
       renderEvents(events);
+      renderTrips(trips);
       $("pipelineStatus").className = "badge active";
       $("pipelineStatus").lastChild.textContent = " Ledger current";
       setMessage(connectMessage, "Workspace connected. Tenant data is scoped by your operator credential.", "success");

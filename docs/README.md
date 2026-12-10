@@ -23,6 +23,7 @@ This index describes what each documentation area covers. Current implementation
 - [Bounded Kafka retries and dead-letter quarantine](architecture/decisions/ADR-024-kafka-retry-and-dead-letter-quarantine.md)
 - [Signed Kafka DLQ inspection and controlled redrive](architecture/decisions/ADR-025-signed-dlq-redrive.md)
 - [Embedded client dashboard and API boundary](architecture/decisions/ADR-026-client-dashboard-api-boundary.md)
+- [PostgreSQL event-time trip lifecycle](architecture/decisions/ADR-027-postgres-trip-lifecycle.md)
 - [Data receiver setup and telemetry contract](../data_receiver/Readme.md)
 
 ## Learning and assignments
@@ -40,6 +41,7 @@ This index describes what each documentation area covers. Current implementation
 - [Feature 09: tenant isolation](learning/features/09-tenant-isolation.md)
 - [Feature 10: Kafka DLQ redrive](learning/features/10-kafka-dlq-redrive.md)
 - [Feature 11: client dashboard and telemetry API](learning/features/11-client-dashboard.md)
+- [Feature 12: PostgreSQL trip lifecycle](learning/features/12-postgres-trip-lifecycle.md)
 
 The detailed interview assignment is private and intentionally stored outside this repository. Do not copy your answer notes into public project documentation.
 

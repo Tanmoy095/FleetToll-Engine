@@ -83,3 +83,31 @@ func (s *PostgresStore) Recent(tenantID int64, obuID, limit int) ([]types.Distan
 	}
 	return events, nil
 }
+
+func (s *PostgresStore) RecentTrips(tenantID int64, obuID, limit int) ([]types.Trip, error) {
+	if limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("trip limit must be between 1 and 100")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `
+		SELECT trip_id, tenant_id, obu_id, started_at, last_event_at, ended_at, status, total_distance_km, event_count
+		FROM trips WHERE tenant_id=$1 AND obu_id=$2
+		ORDER BY started_at DESC, trip_id DESC LIMIT $3`, tenantID, obuID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query recent trips: %w", err)
+	}
+	defer rows.Close()
+	trips := make([]types.Trip, 0, limit)
+	for rows.Next() {
+		var trip types.Trip
+		if err := rows.Scan(&trip.TripID, &trip.TenantID, &trip.OBUID, &trip.StartedAt, &trip.LastEventAt, &trip.EndedAt, &trip.Status, &trip.TotalDistanceKM, &trip.EventCount); err != nil {
+			return nil, fmt.Errorf("scan recent trip: %w", err)
+		}
+		trips = append(trips, trip)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read recent trips: %w", err)
+	}
+	return trips, nil
+}

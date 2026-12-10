@@ -123,10 +123,65 @@ func newHTTPHandler(svc Aggregator, tenantKeys tenantauth.Authenticator, service
 	mux.Handle("/aggregate", aggregate)
 	mux.Handle("/invoice", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetInvoice(svc))))
 	mux.Handle("/invoice/events", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetInvoiceEvents(svc))))
+	mux.Handle("/trips", tenantKeys.HTTPMiddleware(http.HandlerFunc(handleGetTrips(svc))))
 	mux.Handle("/api/telemetry", telemetryProxy())
 	mux.Handle("/assets/", dashboardAssets())
 	mux.HandleFunc("/", serveDashboard)
 	return mux
+}
+
+func handleGetTrips(svc Aggregator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query["obu"]) != 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "exactly one valid OBU ID is required"})
+			return
+		}
+		obuID, err := strconv.Atoi(query["obu"][0])
+		if err != nil || obuID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "OBU ID must be a positive integer"})
+			return
+		}
+		limit := 10
+		if values, ok := query["limit"]; ok {
+			if len(values) != 1 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be specified once"})
+				return
+			}
+			limit, err = strconv.Atoi(values[0])
+			if err != nil || limit < 1 || limit > 100 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be between 1 and 100"})
+				return
+			}
+		}
+		principal, ok := tenantauth.PrincipalFromContext(r.Context())
+		if !ok || principal.Role != tenantauth.RoleTenant {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant credential required"})
+			return
+		}
+		if !principal.AllowsOBU(obuID) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "OBU ID is outside credential scope"})
+			return
+		}
+		reader, ok := svc.(interface {
+			RecentTrips(int64, int, int) ([]types.Trip, error)
+		})
+		if !ok {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "trip history is unavailable"})
+			return
+		}
+		trips, err := reader.RecentTrips(principal.TenantID, obuID, limit)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not retrieve trips"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, trips)
+	}
 }
 
 func handleGetInvoiceEvents(svc Aggregator) http.HandlerFunc {
