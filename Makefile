@@ -23,6 +23,7 @@ tdd:
 KAFKA_TEST_BROKERS ?= localhost:9092
 
 integration-kafka:
+	go test ./internal/kafkaredrive ./scripts/dlq_redrive -count=1
 	KAFKA_TEST_BROKERS="$(KAFKA_TEST_BROKERS)" go test -tags=integration ./data_receiver ./distance_calculator -run '^(TestKafkaProducerDeliversKeyedTelemetry|TestKafkaConsumerProcessesRealTelemetryIntoAggregator|TestKafkaConsumerPublishesMalformedTelemetryToDLQ)$$' -count=1 -timeout=60s
 
 DATABASE_TEST_URL ?= postgres://fleettoll:fleetdev@localhost:15432/fleettoll?sslmode=disable

@@ -21,6 +21,7 @@ This index describes what each documentation area covers. Current implementation
 - [Protobuf/gRPC contract](architecture/decisions/ADR-022-internal-grpc-aggregator.md)
 - [Tenant isolation/auth](architecture/decisions/ADR-023-tenant-isolation-and-auth.md)
 - [Bounded Kafka retries and dead-letter quarantine](architecture/decisions/ADR-024-kafka-retry-and-dead-letter-quarantine.md)
+- [Signed Kafka DLQ inspection and controlled redrive](architecture/decisions/ADR-025-signed-dlq-redrive.md)
 - [Data receiver setup and telemetry contract](../data_receiver/Readme.md)
 
 ## Learning and assignments
@@ -36,6 +37,7 @@ This index describes what each documentation area covers. Current implementation
 - [Feature 07: PostgreSQL replay safety](learning/features/07-postgres-replay-safety.md)
 - [Feature 08: protobuf/gRPC](learning/features/08-protobuf-grpc-aggregator.md)
 - [Feature 09: tenant isolation](learning/features/09-tenant-isolation.md)
+- [Feature 10: Kafka DLQ redrive and interview assignment](learning/features/10-kafka-dlq-redrive.md)
 
 The detailed interview assignment is private and intentionally stored outside this repository. Do not copy your answer notes into public project documentation.
 
@@ -51,4 +53,4 @@ The detailed interview assignment is private and intentionally stored outside th
 - [Historical PostgreSQL-backed gRPC probe](performance/GRPC_AGGREGATOR_LOCAL_LOAD.md)
 - [Latest authenticated in-memory gRPC probe](performance/GRPC_TENANT_AUTH_MEMORY_LOAD.md)
 
-Security reviews are code-level engineering reviews, not external audits. Performance reports state the store mode and workload; do not compare unlike runs as if they represent the same capacity. Backend implementation is ongoing; a client-facing UI is deferred until backend contracts and security/reliability gates are stable.
+Security reviews are code-level engineering reviews, not external audits. Performance reports state the store mode and workload; do not compare unlike runs as if they represent the same capacity. Backend implementation is ongoing. The DLQ redrive slice has unit coverage but still needs real-broker evidence. A client-facing UI follows backend contract and reliability completion.

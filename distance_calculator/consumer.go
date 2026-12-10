@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tanmoy095/FleetToll-Engine/internal/kafkaredrive"
 	"github.com/Tanmoy095/FleetToll-Engine/types"
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/sirupsen/logrus"
@@ -29,10 +30,12 @@ type kafkaMessageReader interface {
 }
 
 type kafkaConsumer struct {
-	consumer    kafkaMessageReader
-	calcService CalculatorServicer
-	aggClient   distanceAggregatorClient
-	dlq         deadLetterPublisher
+	consumer     kafkaMessageReader
+	calcService  CalculatorServicer
+	aggClient    distanceAggregatorClient
+	dlq          deadLetterPublisher
+	inputTopic   string
+	redriveTopic string
 }
 
 type distanceAggregatorClient interface {
@@ -68,7 +71,19 @@ func newKafkaConsumer(topic, brokers, groupID string, svc CalculatorServicer, ag
 	if svc == nil || aggClient == nil {
 		return nil, errors.New("calculator service and aggregator client are required")
 	}
+	redriveKey, err := redriveSigningKeyFromEnv()
+	if err != nil {
+		return nil, err
+	}
 
+	redriveTopic := redriveTopicFor(topic)
+	if redriveTopic == topic {
+		return nil, errors.New("Kafka redrive topic must differ from the telemetry input topic")
+	}
+	dlqTopic := deadLetterTopicFromEnv()
+	if dlqTopic == topic || dlqTopic == redriveTopic {
+		return nil, errors.New("Kafka dead-letter topic must differ from input and redrive topics")
+	}
 	c, err := kafka.NewConsumer(&kafka.ConfigMap{
 		"bootstrap.servers":  brokers,
 		"group.id":           groupID,
@@ -78,16 +93,19 @@ func newKafkaConsumer(topic, brokers, groupID string, svc CalculatorServicer, ag
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka consumer: %w", err)
 	}
-	if err := c.SubscribeTopics([]string{topic}, nil); err != nil {
+	if err := c.SubscribeTopics([]string{topic, redriveTopic}, nil); err != nil {
 		_ = c.Close()
-		return nil, fmt.Errorf("subscribe to Kafka topic %q: %w", topic, err)
+		return nil, fmt.Errorf("subscribe to Kafka topics %q and %q: %w", topic, redriveTopic, err)
 	}
-	dlq, err := newKafkaDeadLetterPublisher(brokers, deadLetterTopicFromEnv())
+	dlq, err := newKafkaDeadLetterPublisher(brokers, dlqTopic, redriveKey)
 	if err != nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("create Kafka dead-letter publisher: %w", err)
 	}
-	return newKafkaConsumerWithReader(c, svc, aggClient, dlq), nil
+	consumer := newKafkaConsumerWithReader(c, svc, aggClient, dlq)
+	consumer.inputTopic = topic
+	consumer.redriveTopic = redriveTopic
+	return consumer, nil
 }
 
 func newKafkaConsumerWithReader(reader kafkaMessageReader, svc CalculatorServicer, aggClient distanceAggregatorClient, dlq ...deadLetterPublisher) *kafkaConsumer {
@@ -96,6 +114,13 @@ func newKafkaConsumerWithReader(reader kafkaMessageReader, svc CalculatorService
 		c.dlq = dlq[0]
 	}
 	return c
+}
+
+func redriveTopicFor(inputTopic string) string {
+	if topic := strings.TrimSpace(os.Getenv("KAFKA_REDRIVE_TOPIC")); topic != "" {
+		return topic
+	}
+	return inputTopic + ".redrive"
 }
 
 // Start owns the Kafka client lifecycle. Cancellation stops polling and closes
@@ -155,6 +180,10 @@ func (c *kafkaConsumer) processMessage(ctx context.Context, msg *kafka.Message) 
 	if msg == nil {
 		return errors.New("Kafka returned an empty message")
 	}
+	messageTopic := topicName(msg.TopicPartition.Topic)
+	if c.inputTopic != "" && messageTopic != c.inputTopic && messageTopic != c.redriveTopic {
+		return fmt.Errorf("message came from unexpected topic %q", messageTopic)
+	}
 	var data types.OBUData
 	if err := json.Unmarshal(msg.Value, &data); err != nil {
 		return fmt.Errorf("decode telemetry at %s[%d]@%v: %w", topicName(msg.TopicPartition.Topic), msg.TopicPartition.Partition, msg.TopicPartition.Offset, err)
@@ -163,22 +192,37 @@ func (c *kafkaConsumer) processMessage(ctx context.Context, msg *kafka.Message) 
 	if data.TenantID == 0 {
 		data.TenantID = types.LegacyTenantID
 	}
-	partition := msg.TopicPartition.Partition
-	eventID := fmt.Sprintf("%s:%d:%d", topicName(msg.TopicPartition.Topic), partition, msg.TopicPartition.Offset)
-	distance := 0.0
-	var err error
-	if durable, ok := c.calcService.(EventCalculator); ok {
-		distance, err = durable.CalculateEvent(ctx, eventID, data)
-	} else {
-		distance, err = c.calcService.CalculateDistance(data)
-	}
+	source, isRedrive, err := kafkaredrive.ParseAndVerify(msg.Headers, msg.Key, msg.Value, redriveKeyFromProcessEnv())
 	if err != nil {
-		return fmt.Errorf("calculate distance at %s[%d]@%v: %w", topicName(msg.TopicPartition.Topic), msg.TopicPartition.Partition, msg.TopicPartition.Offset, err)
+		return fmt.Errorf("validate signed redrive metadata at %s[%d]@%v: %w", topicName(msg.TopicPartition.Topic), msg.TopicPartition.Partition, msg.TopicPartition.Offset, err)
+	}
+	if c.redriveTopic != "" && messageTopic == c.redriveTopic && !isRedrive {
+		return errors.New("redrive topic record is missing signed source provenance")
+	}
+	if isRedrive && (c.redriveTopic == "" || messageTopic != c.redriveTopic) {
+		return errors.New("signed redrive metadata is only accepted from the configured redrive topic")
+	}
+	eventID := fmt.Sprintf("%s:%d:%d", topicName(msg.TopicPartition.Topic), msg.TopicPartition.Partition, msg.TopicPartition.Offset)
+	if isRedrive {
+		eventID = source.EventID()
+	}
+	distance := 0.0
+	var calculationErr error
+	if durable, ok := c.calcService.(EventCalculator); ok {
+		distance, calculationErr = durable.CalculateEvent(ctx, eventID, data)
+	} else {
+		distance, calculationErr = c.calcService.CalculateDistance(data)
+	}
+	if calculationErr != nil {
+		return fmt.Errorf("calculate distance at %s[%d]@%v: %w", topicName(msg.TopicPartition.Topic), msg.TopicPartition.Partition, msg.TopicPartition.Offset, calculationErr)
 	}
 	// Kafka record timestamps are stable across redelivery. Using wall-clock
 	// processing time here would make an identical replay conflict with the
 	// tenant/event row already stored by the aggregator.
 	eventUnix := msg.Timestamp.UnixNano()
+	if isRedrive {
+		eventUnix = source.TimestampUnixNano
+	}
 	if eventUnix <= 0 {
 		// Legacy or synthetic records without Kafka timestamp metadata still
 		// need a deterministic positive value so event identity remains stable.
@@ -203,6 +247,18 @@ func (c *kafkaConsumer) processMessage(ctx context.Context, msg *kafka.Message) 
 		}
 	}
 	return fmt.Errorf("aggregate distance for OBU %d at %s[%d]@%v after %d attempts: %w", data.OBUID, topicName(msg.TopicPartition.Topic), msg.TopicPartition.Partition, msg.TopicPartition.Offset, maxAggregateAttempts, aggregateErr)
+}
+
+func redriveSigningKeyFromEnv() ([]byte, error) {
+	key := []byte(os.Getenv("FLEETTOLL_REDRIVE_KEY"))
+	if len(key) < kafkaredrive.MinSigningKeyBytes {
+		return nil, fmt.Errorf("FLEETTOLL_REDRIVE_KEY must contain at least %d bytes", kafkaredrive.MinSigningKeyBytes)
+	}
+	return key, nil
+}
+
+func redriveKeyFromProcessEnv() []byte {
+	return []byte(os.Getenv("FLEETTOLL_REDRIVE_KEY"))
 }
 
 func topicName(topic *string) string {

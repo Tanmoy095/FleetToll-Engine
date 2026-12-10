@@ -16,7 +16,7 @@ I am developing FleetToll to explore a practical logistics and fleet-finance pro
 | Internal aggregation RPC | Implemented | Versioned Protocol Buffers contract and gRPC client/server; the Kafka calculator uses gRPC, while HTTP remains for the current demo API |
 | Toll zones and pricing | Planned | PostGIS geometry, tariff versioning and toll assessment are not implemented |
 | Identity and tenant authorization | Implemented prototype | Device and tenant bearer credentials; tenant-scoped calculator state, distance ledger, invoice lookup, Kafka key and internal service RPC; provisioning and production identity remain manual |
-| Kafka retry and dead-letter quarantine | Implemented; broker integration pending | Aggregation retries are bounded; source offset advances only after successful DLQ delivery. Operator inspection/redrive is not implemented |
+| Kafka retry and dead-letter recovery | Implemented; real-broker verification pending | Bounded aggregation retries, DLQ quarantine, signed source provenance, preview-first inspection and controlled replay to a separate topic; Kafka integration is pending |
 | Toll pricing, financial invoices, reconciliation | Planned | No PostGIS toll-zone engine, immutable money ledger, or external statement matching yet |
 | Client-facing frontend | Planned | Current project exposes a tenant-authenticated HTTP invoice API; no UI is integrated yet |
 | Tracing, metrics and dashboards | Planned | Not implemented |
@@ -34,6 +34,9 @@ flowchart LR
   Aggregator -->|tenant + event unique ledger| DB
   Aggregator -->|tenant-authenticated| Invoice[GET /invoice]
   Calculator -->|commit after gRPC success| Kafka
+  Calculator -->|quarantine after bounded failure| DLQ[(Kafka DLQ)]
+  Operator[Operator CLI] -->|preview / approved replay| Redrive[(Kafka redrive topic)]
+  Redrive --> Calculator
 ```
 
 ### One telemetry event, end to end
@@ -45,6 +48,7 @@ flowchart LR
 5. Tenant identity comes from a device bearer credential, never the telemetry frame; calculator state is keyed by tenant and OBU. A replay returns the distance saved for that tenant event and does not advance the vehicle baseline again.
 6. The calculator sends the event and distance through `AggregatorService.AggregateDistance` over gRPC. The aggregator inserts into a tenant-scoped ledger with a unique `(tenant_id,event_id)` key. Same-ID/same-data delivery within a tenant is a no-op; conflicting reuse is rejected, while separate tenants may use the same event ID.
 7. The consumer commits the Kafka offset only after the RPC returns success. If a response is lost, redelivery reuses the inbox result and the aggregate ledger deduplicates it.
+8. If aggregation fails after three attempts, the consumer writes the original key and payload plus signed source coordinates to the DLQ, then commits only after broker acknowledgment. `scripts/dlq_redrive` inspects one exact DLQ offset by default. It only permits replay of exhausted aggregation failures, writes an operator audit record, and publishes to a separate redrive topic. The calculator verifies the signature and restores the original event ID and timestamp.
 
 This is at-least-once delivery with idempotent database effects. Kafka, PostgreSQL and gRPC do not share one distributed transaction, so the project does **not** claim end-to-end exactly-once processing.
 
@@ -127,8 +131,10 @@ The first point initializes a baseline and contributes zero kilometers. Later po
 | `KAFKA_BROKERS` | `localhost:9092` | Receiver and calculator broker |
 | `KAFKA_TOPIC` | `obudata` | Telemetry topic |
 | `KAFKA_CONSUMER_GROUP` | `fleettoll-distance-calculator` | Calculator consumer group |
-| `KAFKA_DLQ_TOPIC` | `obudata.dlq` | Quarantine topic for malformed events and records that fail bounded retries; provision it before starting the calculator |
 | `KAFKA_DLQ_TOPIC` | `obudata.dlq` | Quarantine topic for malformed events and records that fail bounded aggregation retries; provision it before starting the calculator |
+| `KAFKA_REDRIVE_TOPIC` | `<KAFKA_TOPIC>.redrive` | Separate replay topic; provision it with at least the input topic's partition count |
+| `FLEETTOLL_REDRIVE_KEY` | required | Shared random key of at least 32 bytes used to sign and verify original source metadata |
+| `FLEETTOLL_REDRIVE_OPERATOR` | required for CLI | Operator identifier written to the local JSONL audit file |
 | `DATABASE_URL` | unset | Enables durable calculator and aggregator PostgreSQL mode |
 | `AGGREGATOR_GRPC_TARGET` | `127.0.0.1:3001` | Internal gRPC target used by the distance calculator |
 | `FLEETTOLL_TENANT_API_KEYS` | required | JSON array of tenant/device credentials; tokens must have at least 32 bytes |
@@ -148,13 +154,25 @@ GOCACHE=/tmp/fleettoll-go-cache make integration-kafka
 GOCACHE=/tmp/fleettoll-go-cache make integration-postgres
 ```
 
-The integration targets require the local Compose dependencies. The PostgreSQL tests exercise actual SQL and transaction behavior, not an in-memory substitute. gRPC transport tests open a real loopback TCP listener and run the generated client against the server adapter. `make integration-kafka` covers keyed publication, real consumer processing and DLQ quarantine. Provision the DLQ topic in a production-like Kafka environment before starting the consumer.
+The integration targets require the local Compose dependencies. The PostgreSQL tests exercise actual SQL and transaction behavior, not an in-memory substitute. gRPC transport tests open a real loopback TCP listener and run the generated client against the server adapter. `make integration-kafka` covers keyed publication, real consumer processing and DLQ quarantine. Provision the DLQ and redrive topics before starting the consumer.
 
 For the local broker, provision the default quarantine topic before starting the calculator:
 
 ```bash
 docker exec broker kafka-topics --bootstrap-server localhost:9092 --create --if-not-exists --topic obudata.dlq --partitions 1 --replication-factor 1
+docker exec broker kafka-topics --bootstrap-server localhost:9092 --create --if-not-exists --topic obudata.redrive --partitions 1 --replication-factor 1
 ```
+
+### Inspecting and replaying a dead-letter event
+
+Set `FLEETTOLL_REDRIVE_KEY` to the same private random secret in the calculator and operator shell. Set `FLEETTOLL_REDRIVE_OPERATOR` to the operator identity. The CLI defaults to a metadata and payload-hash preview; it does not print GPS coordinates.
+
+```bash
+go run ./scripts/dlq_redrive -partition 0 -offset 12
+go run ./scripts/dlq_redrive -partition 0 -offset 12 -execute -confirm-durable-state -audit-file ./private-redrive-audit.jsonl
+```
+
+The `-confirm-durable-state` flag is an operator assertion: verify PostgreSQL-backed calculator event idempotency is enabled before replay. Protect the audit file and signing key as operational secrets. A published record still needs outcome verification. This local CLI is a portfolio recovery workflow, not a production control plane or authenticated operator service.
 
 To regenerate protobuf bindings, install the pinned Go plugins with `make install-proto-tools`, ensure `protoc` is on `PATH`, then run `make generate-proto`. Keep field numbers stable; reserve deleted numbers and names. See [ADR-022](docs/architecture/decisions/ADR-022-internal-grpc-aggregator.md) and the [gRPC learning guide](docs/learning/features/08-protobuf-grpc-aggregator.md).
 
@@ -175,7 +193,7 @@ Historical verification on 2026-11-16, before tenant authentication was added, i
 - `go test -race ./...` — passed; macOS emitted non-fatal linker `LC_DYSYMTAB` warnings for two test binaries.
 - `go vet ./...` — passed.
 - `make integration-postgres` — passed against local PostgreSQL 15, including a generated gRPC client writing/replaying a real ledger event.
-- `make integration-kafka` — passed against the running local Kafka broker; the consumer now calls the gRPC aggregator.
+- `make integration-kafka` — passed against the running local Kafka broker at that historical revision; this does not cover the signed DLQ redrive path.
 - 1,000 concurrent gRPC calls against PostgreSQL — 1,000 succeeded, zero errors, p95 319.9 ms. This is a local one-shot result, not a capacity guarantee; see [`docs/performance/GRPC_AGGREGATOR_LOCAL_LOAD.md`](docs/performance/GRPC_AGGREGATOR_LOCAL_LOAD.md).
 - That revision used unauthenticated plaintext gRPC; the 2026-11-17 tenant-auth increment added a shared service bearer token. Plaintext transport and shared-token limits remain; see [`docs/security/GRPC_AGGREGATOR_REVIEW.md`](docs/security/GRPC_AGGREGATOR_REVIEW.md).
 
@@ -194,7 +212,9 @@ These checks verify the feature in a local development environment; they are not
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go test ./...` — passed.
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go test -race ./...` — passed; macOS emitted non-fatal linker `LC_DYSYMTAB` warnings for test binaries.
 - `GOMODCACHE=/tmp/fleettoll-gomodcache GOCACHE=/tmp/fleettoll-go-cache go vet ./...` — passed.
-- The new `make integration-kafka` attempt failed to create temporary topics because no broker was available (`localhost:9092` connection was denied/timed out and Docker was not running). Do not treat the new DLQ path as real-broker verified.
+- Focused `go test ./internal/kafkaredrive ./scripts/dlq_redrive` — passed, including provenance tampering and DLQ record eligibility checks.
+- `go test ./distance_calculator` — unable to complete in this sandbox: test setup panicked when `httptest` tried to bind a loopback listener (`operation not permitted`). This is not a test assertion failure.
+- Kafka real-broker verification remains pending; Docker is unavailable and no broker is listening. Do not treat the signed redrive path as broker-verified.
 - No load test was run for bounded retry/DLQ. Backend work is ongoing, and no client-facing frontend is integrated yet.
 
 ### Local concurrent API probe
@@ -211,7 +231,7 @@ On 2026-11-15, the final PostgreSQL-backed local run accepted 1,000/1,000 reques
 
 ## Engineering decisions and learning
 
-The [documentation index](docs/README.md) links the current design, security reviews and learning path. The current design, security limits and trade-offs are documented in [`docs/architecture/HLD.md`](docs/architecture/HLD.md), [`docs/architecture/LLD.md`](docs/architecture/LLD.md), and the ADRs. The inbox/transaction walkthrough is in [`docs/learning/features/07-postgres-replay-safety.md`](docs/learning/features/07-postgres-replay-safety.md). The protobuf/gRPC contract and exercises are in [Feature 08](docs/learning/features/08-protobuf-grpc-aggregator.md); tenant authorization and composite-key decisions are in [Feature 09](docs/learning/features/09-tenant-isolation.md). Test evidence and open findings live under [`docs/security/`](docs/security/) and [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md).
+The [documentation index](docs/README.md) links the current design, security reviews and learning path. The current design, security limits and trade-offs are documented in [`docs/architecture/HLD.md`](docs/architecture/HLD.md), [`docs/architecture/LLD.md`](docs/architecture/LLD.md), and the ADRs. The inbox/transaction walkthrough is in [`docs/learning/features/07-postgres-replay-safety.md`](docs/learning/features/07-postgres-replay-safety.md). The protobuf/gRPC contract and exercises are in [Feature 08](docs/learning/features/08-protobuf-grpc-aggregator.md); tenant authorization and composite-key decisions are in [Feature 09](docs/learning/features/09-tenant-isolation.md); Kafka dead-letter recovery and a real-world assignment are in [Feature 10](docs/learning/features/10-kafka-dlq-redrive.md). Test evidence and open findings live under [`docs/security/`](docs/security/) and [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md).
 
 Key concepts to be ready to explain:
 
@@ -224,7 +244,7 @@ Key concepts to be ready to explain:
 ## Remaining backend and delivery roadmap
 
 1. Replace prototype shared bearer secrets with managed tenant/device identity, rotation, TLS/mTLS and auditable onboarding; add fleet/vehicle ownership relationships.
-2. Add DLQ inspection, audited operator redrive that preserves original event identity, and alerting. Retry/quarantine publication is implemented, but live-broker behavior is pending verification.
+2. Verify signed DLQ inspection/redrive against a real broker; replace local operator assertions and file audit with authenticated durable recovery controls and outcome reconciliation.
 3. Add fleet/vehicle administration, trip lifecycle and ordering policy.
 4. Add PostGIS toll zones, geofence boundary semantics, effective-dated pricing, route quotes and toll assessment.
 5. Replace prototype floating-point amounts with an integer-minor-unit ledger, immutable invoices and adjustment/reversal semantics; add external statement reconciliation.

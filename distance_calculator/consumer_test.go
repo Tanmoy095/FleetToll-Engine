@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Tanmoy095/FleetToll-Engine/distance_calculator/client"
+	"github.com/Tanmoy095/FleetToll-Engine/internal/kafkaredrive"
 	"github.com/Tanmoy095/FleetToll-Engine/types"
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 )
@@ -297,6 +298,42 @@ func TestKafkaConsumerUsesStableSourceTimestampForReplay(t *testing.T) {
 	}
 	if got := aggregator.requests[0].Unix; got != sourceTime.UnixNano() {
 		t.Fatalf("event timestamp = %d, want Kafka source timestamp %d", got, sourceTime.UnixNano())
+	}
+}
+
+func TestKafkaConsumerRestoresSignedRedriveIdentityAndTimestamp(t *testing.T) {
+	key := strings.Repeat("r", kafkaredrive.MinSigningKeyBytes)
+	t.Setenv("FLEETTOLL_REDRIVE_KEY", key)
+	payload := []byte(`{"tenantID":3,"obuID":71,"lat":0,"long":1}`)
+	messageKey := []byte("3:71")
+	source := kafkaredrive.Source{Topic: "obudata", Partition: 4, Offset: 29, TimestampUnixNano: time.Date(2026, 12, 10, 12, 30, 0, 0, time.UTC).UnixNano()}
+	headers, err := kafkaredrive.Headers(source, messageKey, payload, []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	aggregator := &retryRecordingAggregator{}
+	consumer := newKafkaConsumerWithReader(&fakeKafkaConsumer{}, NewCalculatorService(), aggregator)
+	consumer.inputTopic = "obudata"
+	consumer.redriveTopic = "obudata.redrive"
+	message := &kafka.Message{
+		Key: messageKey, Value: payload, Headers: headers,
+		TopicPartition: kafka.TopicPartition{Topic: stringPointer("obudata.redrive"), Partition: 4, Offset: 2},
+	}
+	if err := consumer.processMessage(context.Background(), message); err != nil {
+		t.Fatalf("process signed redrive: %v", err)
+	}
+	if got := aggregator.requests[0]; got.EventID != source.EventID() || got.Unix != source.TimestampUnixNano {
+		t.Fatalf("redrive aggregate request = %+v, want event %s at %d", got, source.EventID(), source.TimestampUnixNano)
+	}
+
+	aggregator.requests = nil
+	message.Value = append([]byte(nil), payload...)
+	message.Value[len(message.Value)-2] ^= 1
+	if err := consumer.processMessage(context.Background(), message); err == nil {
+		t.Fatal("accepted a redrive record after payload tampering")
+	}
+	if len(aggregator.requests) != 0 {
+		t.Fatal("aggregator called for tampered redrive event")
 	}
 }
 

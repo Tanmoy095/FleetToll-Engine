@@ -25,8 +25,10 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 		t.Skip("set KAFKA_TEST_BROKERS to run against a real Kafka broker")
 	}
 	t.Setenv("KAFKA_BROKERS", brokers)
+	t.Setenv("FLEETTOLL_REDRIVE_KEY", "integration-redrive-key-0123456789")
 	topic := fmt.Sprintf("fleettoll-consumer-integration-%d", time.Now().UnixNano())
 	t.Setenv("KAFKA_CONSUMER_GROUP", topic)
+	t.Setenv("KAFKA_REDRIVE_TOPIC", topic+".redrive")
 
 	admin, err := kafka.NewAdminClient(&kafka.ConfigMap{"bootstrap.servers": brokers})
 	if err != nil {
@@ -35,17 +37,22 @@ func TestKafkaConsumerProcessesRealTelemetryIntoAggregator(t *testing.T) {
 	defer admin.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	results, err := admin.CreateTopics(ctx, []kafka.TopicSpecification{{Topic: topic, NumPartitions: 1, ReplicationFactor: 1}})
+	results, err := admin.CreateTopics(ctx, []kafka.TopicSpecification{
+		{Topic: topic, NumPartitions: 1, ReplicationFactor: 1},
+		{Topic: topic + ".redrive", NumPartitions: 1, ReplicationFactor: 1},
+	})
 	if err != nil {
 		t.Fatalf("create test topic: %v", err)
 	}
-	if len(results) != 1 || results[0].Error.Code() != kafka.ErrNoError {
-		t.Fatalf("create test topic result: %+v", results)
+	for _, result := range results {
+		if result.Error.Code() != kafka.ErrNoError {
+			t.Fatalf("create test topic %s: %v", result.Topic, result.Error)
+		}
 	}
 	defer func() {
 		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer deleteCancel()
-		_, _ = admin.DeleteTopics(deleteCtx, []string{topic})
+		_, _ = admin.DeleteTopics(deleteCtx, []string{topic, topic + ".redrive"})
 	}()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -141,11 +148,14 @@ func TestKafkaConsumerPublishesMalformedTelemetryToDLQ(t *testing.T) {
 		t.Skip("set KAFKA_TEST_BROKERS to run against a real Kafka broker")
 	}
 	t.Setenv("KAFKA_BROKERS", brokers)
+	t.Setenv("FLEETTOLL_REDRIVE_KEY", "integration-redrive-key-0123456789")
 	sourceTopic := fmt.Sprintf("fleettoll-dlq-source-%d", time.Now().UnixNano())
 	dlqTopic := sourceTopic + ".dlq"
+	redriveTopic := sourceTopic + ".redrive"
 	groupID := sourceTopic + ".group"
 	t.Setenv("KAFKA_CONSUMER_GROUP", groupID)
 	t.Setenv("KAFKA_DLQ_TOPIC", dlqTopic)
+	t.Setenv("KAFKA_REDRIVE_TOPIC", redriveTopic)
 
 	admin, err := kafka.NewAdminClient(&kafka.ConfigMap{"bootstrap.servers": brokers})
 	if err != nil {
@@ -157,6 +167,7 @@ func TestKafkaConsumerPublishesMalformedTelemetryToDLQ(t *testing.T) {
 	created, err := admin.CreateTopics(ctx, []kafka.TopicSpecification{
 		{Topic: sourceTopic, NumPartitions: 1, ReplicationFactor: 1},
 		{Topic: dlqTopic, NumPartitions: 1, ReplicationFactor: 1},
+		{Topic: redriveTopic, NumPartitions: 1, ReplicationFactor: 1},
 	})
 	if err != nil {
 		t.Fatalf("create Kafka test topics: %v", err)
@@ -169,7 +180,7 @@ func TestKafkaConsumerPublishesMalformedTelemetryToDLQ(t *testing.T) {
 	defer func() {
 		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer deleteCancel()
-		_, _ = admin.DeleteTopics(deleteCtx, []string{sourceTopic, dlqTopic})
+		_, _ = admin.DeleteTopics(deleteCtx, []string{sourceTopic, dlqTopic, redriveTopic})
 	}()
 
 	consumer, err := NewKafkaConsumer(sourceTopic, NewCalculatorService(), &retryRecordingAggregator{})

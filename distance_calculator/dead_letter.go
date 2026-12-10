@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tanmoy095/FleetToll-Engine/internal/kafkaredrive"
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 )
 
@@ -20,6 +21,7 @@ const (
 type kafkaDeadLetterPublisher struct {
 	producer *kafka.Producer
 	topic    string
+	key      []byte
 }
 
 func deadLetterTopicFromEnv() string {
@@ -29,9 +31,12 @@ func deadLetterTopicFromEnv() string {
 	return defaultDeadLetterTopic
 }
 
-func newKafkaDeadLetterPublisher(brokers, topic string) (*kafkaDeadLetterPublisher, error) {
+func newKafkaDeadLetterPublisher(brokers, topic string, key []byte) (*kafkaDeadLetterPublisher, error) {
 	if strings.TrimSpace(brokers) == "" || strings.TrimSpace(topic) == "" {
 		return nil, fmt.Errorf("Kafka brokers and dead-letter topic are required")
+	}
+	if len(key) < kafkaredrive.MinSigningKeyBytes {
+		return nil, fmt.Errorf("redrive signing key must contain at least %d bytes", kafkaredrive.MinSigningKeyBytes)
 	}
 	producer, err := kafka.NewProducer(&kafka.ConfigMap{
 		"bootstrap.servers":  brokers,
@@ -43,7 +48,7 @@ func newKafkaDeadLetterPublisher(brokers, topic string) (*kafkaDeadLetterPublish
 	if err != nil {
 		return nil, fmt.Errorf("create producer: %w", err)
 	}
-	return &kafkaDeadLetterPublisher{producer: producer, topic: topic}, nil
+	return &kafkaDeadLetterPublisher{producer: producer, topic: topic, key: append([]byte(nil), key...)}, nil
 }
 
 func (p *kafkaDeadLetterPublisher) Publish(ctx context.Context, source *kafka.Message, cause error) error {
@@ -57,17 +62,34 @@ func (p *kafkaDeadLetterPublisher) Publish(ctx context.Context, source *kafka.Me
 	if source.TopicPartition.Topic != nil {
 		sourceTopic = *source.TopicPartition.Topic
 	}
+	sourceMetadata, signed, metadataErr := kafkaredrive.ParseAndVerify(source.Headers, source.Key, source.Value, p.key)
+	if metadataErr != nil {
+		return fmt.Errorf("validate existing redrive metadata: %w", metadataErr)
+	}
+	if !signed {
+		sourceMetadata = kafkaredrive.Source{Topic: sourceTopic, Partition: source.TopicPartition.Partition, Offset: int64(source.TopicPartition.Offset)}
+		sourceMetadata.TimestampUnixNano = source.Timestamp.UnixNano()
+		if sourceMetadata.TimestampUnixNano <= 0 {
+			sourceMetadata.TimestampUnixNano = 1
+		}
+	}
+	sourceHeaders, err := kafkaredrive.Headers(sourceMetadata, source.Key, source.Value, p.key)
+	if err != nil {
+		return fmt.Errorf("sign dead-letter source metadata: %w", err)
+	}
+	if signed {
+		// Retain the original signature so another operator redrive can preserve
+		// the event identity after a later processing failure.
+		sourceHeaders = source.Headers
+	}
 	delivery := make(chan kafka.Event, 1)
+	headers := append(append([]kafka.Header(nil), sourceHeaders...), kafka.Header{Key: "fleet-toll-error", Value: []byte(cause.Error())})
 	message := &kafka.Message{
 		TopicPartition: kafka.TopicPartition{Topic: &p.topic, Partition: kafka.PartitionAny},
 		Key:            append([]byte(nil), source.Key...),
 		Value:          append([]byte(nil), source.Value...),
-		Headers: []kafka.Header{
-			{Key: "fleet-toll-source-topic", Value: []byte(sourceTopic)},
-			{Key: "fleet-toll-source-partition", Value: []byte(fmt.Sprint(source.TopicPartition.Partition))},
-			{Key: "fleet-toll-source-offset", Value: []byte(source.TopicPartition.Offset.String())},
-			{Key: "fleet-toll-error", Value: []byte(cause.Error())},
-		},
+		Timestamp:      time.Unix(0, sourceMetadata.TimestampUnixNano),
+		Headers:        headers,
 	}
 	if err := p.producer.Produce(message, delivery); err != nil {
 		return fmt.Errorf("enqueue dead-letter event: %w", err)

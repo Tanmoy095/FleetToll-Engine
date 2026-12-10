@@ -33,7 +33,7 @@ This is an at-least-once delivery attempt, not an end-to-end exactly-once guaran
 
 There is a second, more fundamental gap in volatile mode: `CalculateDistance` advances its in-memory previous-point state before gRPC succeeds; a process restart loses the map. Explicit offset commits alone cannot repair this. Durable mode addresses this through a transactional PostgreSQL inbox and trip state, then idempotent aggregation. Kafka, PostgreSQL and gRPC still do not share one transaction, so the guarantee is at-least-once with idempotent effects.
 
-The current implementation retries aggregation up to three times with the same calculated event identity. Decode, calculation and exhausted aggregation failures are copied to the configured DLQ with source coordinates. The source offset is committed only after the DLQ broker delivery is confirmed; failure to publish leaves the original uncommitted. This reduces poison-record partition blocking but does not provide an operator review or redrive workflow.
+The current implementation retries aggregation up to three times with the same calculated event identity. Decode, calculation and exhausted aggregation failures are copied to the configured DLQ with HMAC-signed source coordinates bound to the original key and payload. The source offset is committed only after DLQ broker delivery is confirmed; failure to publish leaves the original uncommitted. The `scripts/dlq_redrive` CLI previews an exact DLQ record by default and only permits automated replay of exhausted aggregation failures. It publishes to a separate redrive topic; the calculator verifies provenance and restores original event ID and timestamp. Malformed payloads require correction and a separate repair workflow.
 
 The receiver writes a Kafka timestamp at ingestion. The calculator uses that stable timestamp for `Distance.Unix`; using `time.Now()` at processing time would alter the event tuple on replay and could trigger a false event-ID conflict. Timestamp-less legacy records get a stable positive sentinel; do not use that fallback as a business event time.
 
@@ -50,7 +50,7 @@ Historical test note: the original HTTP integration attempt failed because the t
 
 ## Security review
 
-Adversarial unit scenarios cover a failed DLQ write with no source commit, a successful DLQ publish before commit, malformed input quarantine, and stable tenant/event identity across three aggregation attempts. The tagged real-broker test checks the actual DLQ value, key and provenance headers but has not run in this environment. The local Kafka broker still has no TLS/SASL/ACL. Device credentials are enforced at WebSocket ingestion, but a producer with direct broker access can forge telemetry. DLQ retention/access controls, alerting and operator redrive remain open. See `docs/security/KAFKA_REVIEW.md`; no external penetration test was performed.
+Adversarial unit scenarios cover a failed DLQ write with no source commit, a successful DLQ publish before commit, malformed input quarantine, stable tenant/event identity across retries, signed metadata tampering and rejection of malformed-record redrive. Tagged real-broker tests check actual DLQ values and keys; the new signed redrive path has not run against a broker. The local Kafka broker has no TLS/SASL/ACL. Device credentials are enforced at WebSocket ingestion, but a producer with direct broker access can forge telemetry. DLQ retention/access controls, durable operator authorization/audit and replay outcome tracking remain open. See `docs/security/KAFKA_REVIEW.md`; no external penetration test was performed.
 
 ## Performance and concurrency
 
@@ -70,4 +70,4 @@ Questions to practice:
 
 ## Exercise
 
-Design an operator redrive workflow for the DLQ. Specify tenant authorization, audit fields, source-coordinate deduplication, whether replay returns to the source or a retry topic, and how database idempotency protects distance totals if the original gRPC write succeeded but the response was lost. Do not implement it before you can explain how it avoids offset/data loss windows.
+Review `scripts/dlq_redrive` and explain the signed metadata format, exact-offset preview, why the tool replays only aggregation failures, how the redrive topic restores the original event ID, and which guarantees still depend on PostgreSQL. Then design the production upgrade: central durable audit, authenticated operator identity, duplicate-redrive detection, outcome reconciliation, and a real-broker test for ambiguous publish acknowledgments.

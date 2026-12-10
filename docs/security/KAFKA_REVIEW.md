@@ -1,6 +1,6 @@
 # Kafka telemetry producer security review
 
-Original review date: 2026-11-15. Status rechecked: 2026-12-10. Scope: receiver producer configuration, keyed record format, consumer retry/quarantine code, and available local tests. This is not a complete Kafka penetration test; the new DLQ integration test has not run because no broker is available.
+Original review date: 2026-11-15. Status rechecked: 2026-12-10. Scope: receiver producer configuration, keyed record format, consumer retry/quarantine and signed DLQ recovery code, plus available local tests. This is not a complete Kafka penetration test; the real-broker signed-redrive test has not run because no broker is available.
 
 ## Tested
 
@@ -44,10 +44,11 @@ Scope: `distance_calculator/consumer.go`, focused unit tests, and the tagged rea
 - Severity: Medium (residual recovery/availability risk)
 - Affected component: distance-calculator consumer.
 - Attack scenario: a writer with Kafka topic access publishes malformed JSON or causes an event to fail aggregation. Without a quarantine path, that record blocks its partition.
-- Current mitigation: three aggregation attempts with the same event ID, followed by copying the original key/value and source coordinates to a configured DLQ. The source offset advances only after the DLQ delivery event succeeds.
+- Current mitigation: three aggregation attempts with the same event ID, followed by copying the original key/value and HMAC-signed source coordinates to a configured DLQ. The source offset advances only after the DLQ delivery event succeeds. A preview-first CLI permits only exhausted aggregation failures to replay to a separate topic; the consumer verifies the signature and restores original event identity.
 - Regression tests: `TestKafkaConsumerQuarantinesMalformedRecordBeforeCommit`, `TestKafkaConsumerDoesNotCommitWhenDeadLetterPublishFails`, `TestKafkaConsumerRetriesAggregationWithStableEvent`, and `TestKafkaConsumerQuarantinesAfterBoundedAggregationRetries` pass in the focused unit suite.
-- Real-broker test: `TestKafkaConsumerPublishesMalformedTelemetryToDLQ` creates source/DLQ topics and checks bytes, key and source headers; it was not executed because Docker and a broker are unavailable in this environment.
-- Residual risk: no operator inspection/redrive tooling, alerting, DLQ retention/access policy, or real-broker evidence exists for this revision. A lost DLQ acknowledgment can create duplicate quarantine records; source coordinates support later deduplication.
+- Unit tests: `internal/kafkaredrive`, `scripts/dlq_redrive`, and consumer tests cover HMAC/key/payload binding, exact DLQ coordinates, aggregation-only eligibility, restored event ID/timestamp and tampering rejection.
+- Real-broker test: `TestKafkaConsumerPublishesMalformedTelemetryToDLQ` creates source/DLQ topics and checks bytes, key and source headers; it was not run because Docker and a broker are unavailable. Redrive itself still lacks a real-broker end-to-end test.
+- Residual risk: CLI identity comes from an environment variable; the local JSONL audit is not tamper-proof, central or atomic with Kafka publication. A lost DLQ acknowledgment can create duplicate quarantine records; replay publication can also be ambiguous. PostgreSQL event idempotency is required but only asserted by the operator flag. Alerting, DLQ retention/access policy and broker ACLs remain open.
 - Severity remains Medium until broker ACLs, operational recovery and real-broker tests are in place.
 
 ### KAFKA-SEC-004 — ambiguous gRPC outcome and replay safety
@@ -63,3 +64,5 @@ Scope: `distance_calculator/consumer.go`, focused unit tests, and the tagged rea
 - Remaining risk: volatile mode is not restart-safe, and no injected lost-response Kafka integration ran on the 2026-11-17 revision. End-to-end exactly-once is not claimed.
 
 The DLQ contains original GPS telemetry and OBU identifiers. Apply access control and retention at least as strict as the source topic; the local broker currently has neither ACLs nor encryption. Error and provenance headers are retained for investigation, so do not expose the DLQ to untrusted consumers.
+
+The redrive signing secret is a shared key between calculator and operator CLI. Store it outside source control, rotate it deliberately, and restrict access to both DLQ and redrive topics. The current CLI is a local prototype, not an authenticated production control plane; its `-confirm-durable-state` option records operator intent but does not inspect service configuration.

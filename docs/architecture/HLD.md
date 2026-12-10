@@ -1,6 +1,6 @@
 # FleetToll Engine high-level design
 
-**Status:** describes the backend checkpoint as of 2026-12-10. PostgreSQL inbox/trip-state and distance-ledger components are implemented when `DATABASE_URL` is set. The internal calculator-to-aggregator call uses gRPC. Bounded retries and DLQ quarantine are implemented in code with unit coverage; real-broker verification is pending. Toll assessment, financial billing, reconciliation, observability, and frontend integration are not implemented.
+**Status:** backend checkpoint as of 2026-12-10. PostgreSQL inbox/trip-state and distance-ledger components are implemented when `DATABASE_URL` is set. The internal calculator-to-aggregator call uses gRPC. Bounded retries, signed DLQ provenance, preview and controlled aggregation-failure redrive are implemented in code; real-broker verification is pending. Toll assessment, financial billing, reconciliation, observability, and frontend integration are not implemented.
 
 ## Business purpose
 
@@ -17,6 +17,9 @@ flowchart LR
   Calculator -->|gRPC distance + event ID| Aggregator[Aggregator]
   Aggregator -->|unique distance ledger| DB
   Aggregator -->|invoice query| Client[Demo client]
+  Calculator -->|confirmed quarantine| DLQ[(Kafka DLQ)]
+  Operator[DLQ CLI] -->|preview / signed replay| Redrive[(Kafka redrive topic)]
+  Redrive --> Calculator
 ```
 
 ## Current component boundaries
@@ -52,13 +55,16 @@ sequenceDiagram
   alt aggregation succeeds
     C->>K: Synchronously commit source offset
   else decode/calculation/aggregation fails
-    C->>K: Publish original bytes/key + source coordinates to DLQ
+    C->>K: Publish original bytes/key + signed source coordinates to DLQ
     K-->>C: Delivery result confirmed
     C->>K: Commit source offset only after DLQ confirmation
   end
+  Operator->>K: Inspect exact DLQ offset (preview by default)
+  Operator->>K: Replay eligible aggregation failure to separate redrive topic
+  K->>C: Verify HMAC and restore original event ID + timestamp
 ```
 
-Aggregation gets at most three attempts with short bounded delays. After any decode, calculation or exhausted aggregation failure, the consumer publishes a copy to `KAFKA_DLQ_TOPIC` (`obudata.dlq` by default). It commits the source offset only after a successful delivery report; if publishing fails or times out, it stops without committing. The DLQ preserves the raw value and key plus source topic/partition/offset and error headers. This is at-least-once quarantine: a lost delivery acknowledgment can create duplicate DLQ records. Operators still need a safe inspection and redrive workflow; that is not implemented.
+Aggregation gets at most three attempts with short bounded delays. After decode, calculation or exhausted aggregation failure, the consumer publishes a copy to `KAFKA_DLQ_TOPIC` (`obudata.dlq` by default). It commits the source offset only after a successful delivery report; if publishing fails or times out, it stops without committing. The DLQ preserves raw value/key and HMAC-signed source topic/partition/offset/timestamp bound to the key and payload. The CLI previews an exact DLQ coordinate; execute mode only accepts exhausted aggregation errors, requires the operator to assert PostgreSQL idempotency, appends a local JSONL audit entry and publishes unchanged event bytes to the separate redrive topic. The calculator accepts signed provenance only on that topic and restores original event identity/timestamp. This is at-least-once quarantine/recovery: duplicate DLQ writes and ambiguous publish acknowledgments remain possible. The CLI is not an authenticated production control plane.
 
 ## Data ownership and consistency
 
@@ -90,7 +96,7 @@ These are open findings in `docs/security/`; no external penetration test is cla
 ## Intended evolution
 
 1. Managed device and operator identity, secret rotation, TLS/mTLS, audit events, rate limits and removal of tenant-1 compatibility fallbacks.
-2. Bounded retry, DLQ and operator replay.
+2. Harden operator recovery with durable central audit, authorization, deduplication, replay outcome tracking and real-broker evidence.
 3. PostGIS toll polygons, tariff versions, toll assessment, integer-minor-unit ledger and immutable invoices.
 4. Reconciliation workflows, OpenTelemetry, Prometheus/Grafana, SLOs, end-to-end tests, and measured load.
 

@@ -1,5 +1,7 @@
 bin
 .env
+*-redrive-audit.jsonl
+private-redrive-audit.jsonl
 .env.*
 !.env.example
 
